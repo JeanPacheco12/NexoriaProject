@@ -1,4 +1,0 @@
-{
-  "/(admin)/accesos/page": "app/(admin)/accesos/page.js",
-  "/(admin)/dashboard/page": "app/(admin)/dashboard/page.js"
-}
