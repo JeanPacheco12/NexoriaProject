@@ -40,3 +40,4 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 nexoria-web/.next/
+nexoria-web/node_modules/
