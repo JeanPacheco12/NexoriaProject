@@ -14,6 +14,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
+// Arreglo estático
+/*
 const residents = [
   {
     id: 1,
@@ -43,11 +45,42 @@ const residents = [
     status: "Inactivo",
   },
 ];
+*/
 
 export default function ResidentsPage() {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [residentToDeactivate, setResidentToDeactivate] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // 1. NUEVO: Estado para guardar la lista que viene de PostgreSQL
+  const [residentesBD, setResidentesBD] = useState<any[]>([]);
+
+  // 2. NUEVO: Fetch al backend cuando la pantalla cargue
+  useEffect(() => {
+    const cargarResidentes = async () => {
+      try {
+        const respuesta = await fetch('http://localhost:4000/api/residentes');
+        const datos = await respuesta.json();
+        
+        // Mapeamos los datos de la BD para que encajen con las columnas de Rodrigo
+        const datosFormateados = datos.map((res: any) => ({
+          id: res.id_usuario,
+          name: `${res.nombre} ${res.apellido}`,
+          property: "Por asignar", // Pendiente cruzar con tabla de Apartamentos
+          type: res.tipo_residente === 'PROPIETARIO' ? 'Propietario' : 'Inquilino',
+          phone: res.correo, // Aprovechamos esta columna para mostrar el correo
+          vehicles: 0,
+          status: "Activo",
+        }));
+
+        setResidentesBD(datosFormateados);
+      } catch (error) {
+        console.error("Error conectando al backend:", error);
+      }
+    };
+
+    cargarResidentes();
+  }, []);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -159,9 +192,9 @@ export default function ResidentsPage() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {residents.map((resident, index) => (
+                {residentesBD.map((resident, index) => (
                   <tr
-                    key={resident.name}
+                    key={resident.id}
                     className="transition hover:bg-slate-50"
                   >
                     <td className="px-6 py-4">
@@ -169,7 +202,7 @@ export default function ResidentsPage() {
                         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 font-medium text-blue-700">
                           {resident.name
                             .split(" ")
-                            .map((word) => word[0])
+                            .map((word: string) => word[0])
                             .slice(0, 2)
                             .join("")}
                         </div>
@@ -230,7 +263,7 @@ export default function ResidentsPage() {
                         {openMenu === resident.name && (
                           <div
                             className={`absolute right-0 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-left shadow-lg ${
-                              index >= residents.length - 2
+                              index >= residentesBD.length - 2
                                 ? "bottom-11"
                                 : "top-11"
                             }`}
