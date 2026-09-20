@@ -18,7 +18,7 @@ app.get('/', (req, res) => {
 app.get('/api/residentes', async (req, res) => {
     try {
         const query = `
-            SELECT u.id_usuario, u.nombre, u.apellido, u.correo, r.tipo_residente 
+            SELECT u.id_usuario, u.nombre, u.apellido, u.correo, u.telefono, r.tipo_residente 
             FROM Usuario u
             JOIN Residente r ON u.id_usuario = r.id_usuario;
         `;

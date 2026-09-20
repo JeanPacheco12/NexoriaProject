@@ -62,13 +62,13 @@ export default function ResidentsPage() {
         const respuesta = await fetch('http://localhost:4000/api/residentes');
         const datos = await respuesta.json();
         
-        // Mapeamos los datos de la BD para que encajen con las columnas de Rodrigo
+        // Mapeamos los datos de la BD para que encajen con las columnas del frontend
         const datosFormateados = datos.map((res: any) => ({
           id: res.id_usuario,
           name: `${res.nombre} ${res.apellido}`,
           property: "Por asignar", // Pendiente cruzar con tabla de Apartamentos
           type: res.tipo_residente === 'PROPIETARIO' ? 'Propietario' : 'Inquilino',
-          phone: res.correo, // Aprovechamos esta columna para mostrar el correo
+          phone: res.telefono || "Sin Registrar", 
           vehicles: 0,
           status: "Activo",
         }));
