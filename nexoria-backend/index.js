@@ -14,7 +14,7 @@ app.get('/', (req, res) => {
     res.send('¡El backend de NEXORIA está en línea y conectado correctamente!')
 });
 
-// Endpoint de prueba: Obtener residentes (Alineado a la jerarquía ISA)
+// Endpoint original: Obtener TODOS los residentes (Para la tabla principal)
 app.get('/api/residentes', async (req, res) => {
     try {
         const query = `
@@ -27,6 +27,29 @@ app.get('/api/residentes', async (req, res) => {
     } catch (err) {
         console.error(err.message);
         res.status(500).send('Error de servidor al consultar la base de datos');
+    }
+});
+
+// Nuevo Endpoint: Obtener UN SOLO residente por su ID (Para la pantalla de Editar)
+app.get('/api/residentes/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const query = `
+            SELECT u.id_usuario, u.nombre, u.apellido, u.correo, u.telefono, r.tipo_residente 
+            FROM Usuario u
+            JOIN Residente r ON u.id_usuario = r.id_usuario
+            WHERE u.id_usuario = $1;
+        `;
+        const result = await pool.query(query, [id]);
+        
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Residente no encontrado' });
+        }
+        
+        res.json(result.rows[0]);
+    } catch (err) {
+        console.error(err.message);
+        res.status(500).send('Error al consultar el residente');
     }
 });
 

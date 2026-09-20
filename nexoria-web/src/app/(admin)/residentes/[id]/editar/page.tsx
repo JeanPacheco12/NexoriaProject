@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -11,7 +12,43 @@ import {
   BadgeCheck,
 } from "lucide-react";
 
-export default function EditResidentPage() {
+export default function EditResidentPage({ params }: { params: Promise<{ id: string }> }) {
+  // Desenvolvemos la promesa de los parámetros (Next.js App Router)
+  const resolvedParams = use(params);
+  const residenteId = resolvedParams.id;
+
+  // Estado para almacenar los datos del backend
+  const [residente, setResidente] = useState<any>(null);
+  const [cargando, setCargando] = useState(true);
+
+  // Fetch al cargar la pantalla
+  useEffect(() => {
+    const cargarResidente = async () => {
+      try {
+        // Llamamos al nuevo endpoint que creaste en index.js
+        const respuesta = await fetch(`http://localhost:4000/api/residentes/${residenteId}`);
+        const datos = await respuesta.json();
+        setResidente(datos);
+      } catch (error) {
+        console.error("Error al cargar el residente:", error);
+      } finally {
+        setCargando(false);
+      }
+    };
+
+    cargarResidente();
+  }, [residenteId]);
+
+  // Pantalla de carga temporal mientras llegan los datos
+  if (cargando) {
+    return <main className="min-h-screen bg-slate-50 p-8 flex items-center justify-center"><p>Cargando datos del residente...</p></main>;
+  }
+
+  // Si el residente no existe o el ID está malo
+  if (!residente) {
+    return <main className="min-h-screen bg-slate-50 p-8 flex items-center justify-center"><p>Residente no encontrado.</p></main>;
+  }
+
   return (
     <main className="min-h-screen bg-slate-50 p-8">
       <div className="mx-auto max-w-5xl">
@@ -62,7 +99,7 @@ export default function EditResidentPage() {
               >
                 <input
                   type="text"
-                  defaultValue="Carlos López"
+                  defaultValue={`${residente.nombre} ${residente.apellido}`}
                   className="form-input"
                 />
               </FormField>
@@ -70,7 +107,7 @@ export default function EditResidentPage() {
               <FormField label="Teléfono" icon={<Phone size={18} />}>
                 <input
                   type="tel"
-                  defaultValue="5555-1234"
+                  defaultValue={residente.telefono || "Sin registrar"}
                   className="form-input"
                 />
               </FormField>
@@ -78,7 +115,7 @@ export default function EditResidentPage() {
               <FormField label="Correo electrónico" icon={<Mail size={18} />}>
                 <input
                   type="email"
-                  defaultValue="carlos@email.com"
+                  defaultValue={residente.correo}
                   className="form-input"
                 />
               </FormField>
@@ -134,7 +171,7 @@ export default function EditResidentPage() {
                   Tipo de residente
                 </label>
 
-                <select defaultValue="Propietario" className="form-input">
+                <select defaultValue={residente.tipo_residente === 'PROPIETARIO' ? 'Propietario' : 'Inquilino'} className="form-input">
                   <option>Propietario</option>
                   <option>Inquilino</option>
                 </select>
