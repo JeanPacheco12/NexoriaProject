@@ -158,7 +158,7 @@ export default function EditResidentPage({ params }: { params: Promise<{ id: str
                   Propiedad
                 </label>
 
-                <select defaultValue="Casa A-12" className="form-input">
+                <select defaultValue={residente.propiedad || "Sin asignar"} className="form-input">
                   <option>Casa A-12</option>
                   <option>Casa A-15</option>
                   <option>Casa B-08</option>
@@ -182,7 +182,7 @@ export default function EditResidentPage({ params }: { params: Promise<{ id: str
                   Estado
                 </label>
 
-                <select defaultValue="Activo" className="form-input">
+                <select defaultValue={residente.estado} className="form-input">
                   <option>Activo</option>
                   <option>Inactivo</option>
                 </select>
@@ -195,7 +195,7 @@ export default function EditResidentPage({ params }: { params: Promise<{ id: str
 
                 <input
                   type="date"
-                  defaultValue="2024-01-15"
+                  defaultValue={residente.fecha_ingreso ? residente.fecha_ingreso.split('T')[0] : ""}
                   className="form-input"
                 />
               </div>

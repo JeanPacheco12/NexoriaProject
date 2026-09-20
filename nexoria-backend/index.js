@@ -35,9 +35,11 @@ app.get('/api/residentes/:id', async (req, res) => {
     try {
         const { id } = req.params;
         const query = `
-            SELECT u.id_usuario, u.nombre, u.apellido, u.correo, u.telefono, r.tipo_residente 
+            SELECT u.id_usuario, u.nombre, u.apellido, u.correo, u.telefono, u.estado, u.fecha_ingreso,
+                r.tipo_residente, a.numero_identificador as propiedad
             FROM Usuario u
-            JOIN Residente r ON u.id_usuario = r.id_usuario
+            INNER JOIN Residente r ON u.id_usuario = r.id_usuario
+            LEFT JOIN Apartamento a ON r.id_apartamento = a.id_apartamento
             WHERE u.id_usuario = $1;
         `;
         const result = await pool.query(query, [id]);
