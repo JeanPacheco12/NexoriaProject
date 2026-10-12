@@ -47,3 +47,20 @@ Para la presentación final del proyecto, la arquitectura escalará hasta integr
 5. **Security:** Google Cloud IAM (cuentas de servicio y roles específicos)
 6. **Monitoring & Logging:** GCP Cloud Monitoring / Observability
 7. **CI/CD:** GCP Cloud Build / GitHub Actions
+
+## Diagrama de Arquitectura (Milestone 2)
+
+```mermaid
+graph TD
+    subgraph Cliente / Frontend
+        A[Next.js Web / App] -->|HTTP / REST API| B[Backend Node.js]
+    end
+
+    subgraph Google Cloud Platform (GCP)
+        B -->|Conexión Segura SSL| C[(Cloud SQL - PostgreSQL 18)]
+    end
+
+    classDef gcp fill:#4285F4,stroke:#333,stroke-width:2px,color:#fff;
+    classDef client fill:#fbbc05,stroke:#333,stroke-width:2px,color:#000;
+    class client A;
+    class C gcp;
