@@ -51,16 +51,15 @@ Para la presentación final del proyecto, la arquitectura escalará hasta integr
 ## Diagrama de Arquitectura (Milestone 2)
 
 ```mermaid
-graph TD
-    subgraph Cliente / Frontend
-        A[Next.js Web / App] -->|HTTP / REST API| B[Backend Node.js]
+flowchart TD
+    subgraph Frontend["Cliente / Frontend"]
+        A["Next.js (Web / Móvil)"]
     end
 
-    subgraph Google Cloud Platform (GCP)
-        B -->|Conexión Segura SSL| C[(Cloud SQL - PostgreSQL 18)]
+    subgraph GCP["Google Cloud Platform"]
+        B["Backend (Node.js / Cloud Run)"]
+        C[("Cloud SQL (PostgreSQL 18)")]
     end
 
-    classDef gcp fill:#4285F4,stroke:#333,stroke-width:2px,color:#fff;
-    classDef client fill:#fbbc05,stroke:#333,stroke-width:2px,color:#000;
-    class client A;
-    class C gcp;
+    A -->|Peticiones HTTP / REST| B
+    B -->|Conexión Segura SSL| C
