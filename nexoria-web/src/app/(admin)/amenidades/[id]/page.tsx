@@ -1,5 +1,7 @@
+
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -14,107 +16,242 @@ import {
   Pencil,
 } from "lucide-react";
 
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
+).replace(/\/$/, "");
+
+type EstadoAdministrativo = "Activa" | "Mantenimiento" | "Inactiva";
+type EstadoActual = "Disponible" | "Ocupada" | "No disponible";
+
+type ProximaReserva = {
+  fecha: string;
+  horaInicio: string;
+  horaFin: string;
+  residente: string;
+};
+
 type Amenidad = {
   id: number;
   nombre: string;
   descripcion: string;
-  capacidad: number;
+  capacidad: number | null;
   ubicacion: string;
   horaInicio: string;
   horaFin: string;
-  duracionMinima: number;
-  duracionMaxima: number;
-  anticipacionMaxima: number;
-  costo: number;
-  deposito: number;
-  requiereAprobacion: boolean;
-  estadoAdministrativo: "Activa" | "Mantenimiento" | "Inactiva";
-  estadoActual: "Disponible" | "Ocupada" | "No disponible";
-  proximaReserva?: {
-    fecha: string;
-    horaInicio: string;
-    horaFin: string;
-    residente: string;
-  };
+  duracionMinima: number | null;
+  duracionMaxima: number | null;
+  anticipacionMaxima: number | null;
+  costo: number | null;
+  deposito: number | null;
+  requiereAprobacion: boolean | null;
+  estadoAdministrativo: EstadoAdministrativo;
+  estadoActual: EstadoActual;
+  proximaReserva: ProximaReserva | null;
   ocupadaHasta?: string;
 };
 
-const amenidades: Amenidad[] = [
-  {
-    id: 1,
-    nombre: "Salón Social",
-    descripcion:
-      "Espacio para reuniones, convivios, cumpleaños y eventos de los residentes.",
-    capacidad: 50,
-    ubicacion: "Casa Club",
-    horaInicio: "08:00",
-    horaFin: "22:00",
-    duracionMinima: 1,
-    duracionMaxima: 4,
-    anticipacionMaxima: 30,
-    costo: 250,
-    deposito: 500,
-    requiereAprobacion: true,
-    estadoAdministrativo: "Activa",
-    estadoActual: "Disponible",
-    proximaReserva: {
-      fecha: "Hoy",
-      horaInicio: "15:00",
-      horaFin: "17:00",
-      residente: "Casa B-08",
-    },
-  },
-  {
-    id: 2,
-    nombre: "Cancha Deportiva",
-    descripcion:
-      "Área deportiva destinada a actividades recreativas y deportivas.",
-    capacidad: 20,
-    ubicacion: "Área deportiva",
-    horaInicio: "06:00",
-    horaFin: "21:00",
-    duracionMinima: 1,
-    duracionMaxima: 2,
-    anticipacionMaxima: 15,
-    costo: 50,
-    deposito: 0,
-    requiereAprobacion: false,
-    estadoAdministrativo: "Activa",
-    estadoActual: "Ocupada",
-    ocupadaHasta: "13:00",
-    proximaReserva: {
-      fecha: "Hoy",
-      horaInicio: "16:00",
-      horaFin: "17:00",
-      residente: "Casa A-15",
-    },
-  },
-  {
-    id: 3,
-    nombre: "Churrasquera",
-    descripcion:
-      "Área equipada para churrascos y reuniones familiares.",
-    capacidad: 15,
-    ubicacion: "Jardín central",
-    horaInicio: "10:00",
-    horaFin: "22:00",
-    duracionMinima: 2,
-    duracionMaxima: 5,
-    anticipacionMaxima: 30,
-    costo: 100,
-    deposito: 300,
-    requiereAprobacion: true,
-    estadoAdministrativo: "Mantenimiento",
-    estadoActual: "No disponible",
-  },
-];
+type AmenidadAPI = {
+  id_amenidad: number;
+  id_condominio: number;
+  nombre_amenidad: string;
+  descripcion: string | null;
+  capacidad: number | null;
+  ubicacion: string | null;
+  hora_inicio: string | null;
+  hora_fin: string | null;
+  duracion_minima: number | null;
+  duracion_maxima: number | null;
+  anticipacion_maxima: number | null;
+  costo_reserva: number | string | null;
+  deposito: number | string | null;
+  requiere_aprobacion: boolean | null;
+  estado_administrativo: EstadoAdministrativo;
+  estado_actual: EstadoActual;
+  ocupada_hasta: string | null;
+  proxima_reserva: ProximaReserva | null;
+};
+
+function convertirAmenidad(datos: AmenidadAPI): Amenidad {
+  return {
+    id: datos.id_amenidad,
+    nombre: datos.nombre_amenidad,
+    descripcion: datos.descripcion || "",
+    capacidad: datos.capacidad,
+    ubicacion: datos.ubicacion || "Sin ubicación",
+    horaInicio: datos.hora_inicio || "--:--",
+    horaFin: datos.hora_fin || "--:--",
+    duracionMinima: datos.duracion_minima,
+    duracionMaxima: datos.duracion_maxima,
+    anticipacionMaxima: datos.anticipacion_maxima,
+    costo:
+      datos.costo_reserva == null
+        ? null
+        : Number(datos.costo_reserva),
+    deposito:
+      datos.deposito == null
+        ? null
+        : Number(datos.deposito),
+    requiereAprobacion: datos.requiere_aprobacion,
+    estadoAdministrativo: datos.estado_administrativo,
+    estadoActual: datos.estado_actual,
+    proximaReserva: datos.proxima_reserva || null,
+    ocupadaHasta: datos.ocupada_hasta || undefined,
+  };
+}
+
+function mostrarDuracion(valor: number | null) {
+  if (valor == null) {
+    return "Sin definir";
+  }
+
+  return `${valor} ${valor === 1 ? "hora" : "horas"}`;
+}
+
+function mostrarMonto(
+  valor: number | null,
+  mensajeSinCosto: string
+) {
+  if (valor == null) {
+    return "Sin definir";
+  }
+
+  return valor === 0
+    ? mensajeSinCosto
+    : `Q${valor.toFixed(2)}`;
+}
+
+function mostrarFecha(fecha: string) {
+  const partes = fecha.split("-");
+
+  if (partes.length !== 3) {
+    return fecha;
+  }
+
+  const [anio, mes, dia] = partes.map(Number);
+  const fechaLocal = new Date(anio, mes - 1, dia);
+
+  if (Number.isNaN(fechaLocal.getTime())) {
+    return fecha;
+  }
+
+  return fechaLocal.toLocaleDateString("es-GT", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+}
 
 export default function DetalleAmenidadPage() {
   const params = useParams();
 
-  const id = Number(params.id);
+  const id = Array.isArray(params.id)
+    ? params.id[0]
+    : params.id;
 
-  const amenidad = amenidades.find((item) => item.id === id);
+  const [amenidad, setAmenidad] = useState<Amenidad | null>(null);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function cargarAmenidad() {
+      try {
+        setCargando(true);
+        setError("");
+        setAmenidad(null);
+
+        if (
+          !id ||
+          !/^\d+$/.test(id) ||
+          !Number.isSafeInteger(Number(id)) ||
+          Number(id) < 1
+        ) {
+          throw new Error("El identificador de la amenidad no es válido.");
+        }
+
+        const respuesta = await fetch(
+          `${API_URL}/api/amenidades/${id}`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            signal: controller.signal,
+          }
+        );
+
+        if (!respuesta.ok) {
+          if (respuesta.status === 404) {
+            throw new Error("Amenidad no encontrada.");
+          }
+
+          if (respuesta.status === 401) {
+            throw new Error(
+              "Tu sesión ha expirado. Inicia sesión nuevamente."
+            );
+          }
+
+          if (respuesta.status === 403) {
+            throw new Error(
+              "No tienes permisos para consultar esta amenidad."
+            );
+          }
+
+          throw new Error(
+            "No se pudo consultar la información de la amenidad."
+          );
+        }
+
+        const datos: AmenidadAPI = await respuesta.json();
+
+        if (!datos || !datos.id_amenidad) {
+          throw new Error(
+            "La respuesta del servidor no es válida."
+          );
+        }
+
+        setAmenidad(convertirAmenidad(datos));
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Error al consultar la amenidad."
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setCargando(false);
+        }
+      }
+    }
+
+    cargarAmenidad();
+
+    return () => controller.abort();
+  }, [id]);
+
+  if (cargando) {
+    return (
+      <main className="space-y-6">
+        <Link
+          href="/amenidades"
+          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-slate-900"
+        >
+          <ArrowLeft size={18} />
+          Volver a amenidades
+        </Link>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+          <p className="text-sm text-slate-500">
+            Cargando información de la amenidad...
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   if (!amenidad) {
     return (
@@ -133,7 +270,8 @@ export default function DetalleAmenidadPage() {
           </h1>
 
           <p className="mt-2 text-sm text-slate-500">
-            La amenidad seleccionada no existe o no está disponible.
+            {error ||
+              "La amenidad seleccionada no existe o no está disponible."}
           </p>
         </div>
       </main>
@@ -208,7 +346,11 @@ export default function DetalleAmenidadPage() {
           <Dato
             icon={<Users size={19} />}
             titulo="Capacidad"
-            valor={`${amenidad.capacidad} personas`}
+            valor={
+              amenidad.capacidad == null
+                ? "Sin definir"
+                : `${amenidad.capacidad} personas`
+            }
           />
 
           <Dato
@@ -235,27 +377,35 @@ export default function DetalleAmenidadPage() {
           <Dato
             icon={<CalendarDays size={19} />}
             titulo="Duración mínima"
-            valor={`${amenidad.duracionMinima} ${
-              amenidad.duracionMinima === 1 ? "hora" : "horas"
-            }`}
+            valor={mostrarDuracion(amenidad.duracionMinima)}
           />
 
           <Dato
             icon={<CalendarDays size={19} />}
             titulo="Duración máxima"
-            valor={`${amenidad.duracionMaxima} horas`}
+            valor={mostrarDuracion(amenidad.duracionMaxima)}
           />
 
           <Dato
             icon={<CalendarDays size={19} />}
             titulo="Anticipación máxima"
-            valor={`${amenidad.anticipacionMaxima} días`}
+            valor={
+              amenidad.anticipacionMaxima == null
+                ? "Sin definir"
+                : `${amenidad.anticipacionMaxima} días`
+            }
           />
 
           <Dato
             icon={<ShieldCheck size={19} />}
             titulo="Requiere aprobación"
-            valor={amenidad.requiereAprobacion ? "Sí" : "No"}
+            valor={
+              amenidad.requiereAprobacion == null
+                ? "Sin definir"
+                : amenidad.requiereAprobacion
+                ? "Sí"
+                : "No"
+            }
           />
         </div>
       </section>
@@ -276,21 +426,16 @@ export default function DetalleAmenidadPage() {
           <Dato
             icon={<Wallet size={19} />}
             titulo="Costo de reserva"
-            valor={
-              amenidad.costo === 0
-                ? "Sin costo"
-                : `Q${amenidad.costo.toFixed(2)}`
-            }
+            valor={mostrarMonto(amenidad.costo, "Sin costo")}
           />
 
           <Dato
             icon={<Wallet size={19} />}
             titulo="Depósito"
-            valor={
-              amenidad.deposito === 0
-                ? "No requiere depósito"
-                : `Q${amenidad.deposito.toFixed(2)}`
-            }
+            valor={mostrarMonto(
+              amenidad.deposito,
+              "No requiere depósito"
+            )}
           />
         </div>
       </section>
@@ -311,7 +456,7 @@ export default function DetalleAmenidadPage() {
           <div className="flex flex-col gap-4 rounded-xl bg-slate-50 p-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-medium text-slate-900">
-                {amenidad.proximaReserva.fecha}
+                {mostrarFecha(amenidad.proximaReserva.fecha)}
               </p>
 
               <p className="mt-1 text-sm text-slate-500">
@@ -374,7 +519,7 @@ function EstadoActual({
   estado,
   ocupadaHasta,
 }: {
-  estado: Amenidad["estadoActual"];
+  estado: EstadoActual;
   ocupadaHasta?: string;
 }) {
   const estilos = {

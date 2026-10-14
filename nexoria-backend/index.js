@@ -1286,6 +1286,915 @@ app.put('/api/residentes/:id/propiedad', requiereRol('ADMIN'), async (req, res) 
 });
 
 
+// Obtener amenidades del condominio
+app.get('/api/amenidades', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const query = `
+            SELECT
+                a.id_amenidad,
+                a.id_condominio,
+                a.nombre_amenidad,
+                a.descripcion,
+                a.capacidad,
+                a.ubicacion,
+                TO_CHAR(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+                TO_CHAR(a.hora_fin, 'HH24:MI') AS hora_fin,
+                a.costo_reserva,
+                a.estado_administrativo,
+
+                CASE
+                    WHEN a.estado_administrativo <> 'Activa'
+                        THEN 'No disponible'
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM reserva r
+                        WHERE r.id_amenidad = a.id_amenidad
+                          AND r.estado_reserva = 'CONFIRMADA'
+                          AND r.fecha_inicio <= LOCALTIMESTAMP
+                          AND r.fecha_fin > LOCALTIMESTAMP
+                    )
+                        THEN 'Ocupada'
+                    ELSE 'Disponible'
+                END AS estado_actual,
+
+                (
+                    SELECT TO_CHAR(r.fecha_fin, 'HH24:MI')
+                    FROM reserva r
+                    WHERE r.id_amenidad = a.id_amenidad
+                      AND r.estado_reserva = 'CONFIRMADA'
+                      AND r.fecha_inicio <= LOCALTIMESTAMP
+                      AND r.fecha_fin > LOCALTIMESTAMP
+                    ORDER BY r.fecha_fin DESC
+                    LIMIT 1
+                ) AS ocupada_hasta,
+
+                (
+                    SELECT TO_CHAR(r.fecha_inicio, 'YYYY-MM-DD HH24:MI')
+                    FROM reserva r
+                    WHERE r.id_amenidad = a.id_amenidad
+                      AND r.estado_reserva = 'CONFIRMADA'
+                      AND r.fecha_inicio > LOCALTIMESTAMP
+                    ORDER BY r.fecha_inicio ASC
+                    LIMIT 1
+                ) AS proxima_reserva
+
+            FROM amenidad a
+            WHERE a.id_condominio = $1
+            ORDER BY a.nombre_amenidad ASC;
+        `;
+
+        const result = await pool.query(query, [idCondominio]);
+
+        res.json(result.rows);
+
+    } catch (err) {
+        console.error('Error al consultar amenidades:', err);
+
+        res.status(500).json({
+            error: 'Error al consultar las amenidades'
+        });
+    }
+});
+
+
+// Cambiar estado administrativo de una amenidad
+app.patch('/api/amenidades/:id/estado', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { estado_administrativo } = req.body || {};
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1) {
+            return res.status(400).json({
+                error: 'ID de amenidad inválido'
+            });
+        }
+
+        const estadosPermitidos = ['Activa', 'Mantenimiento', 'Inactiva'];
+
+        if (!estadosPermitidos.includes(estado_administrativo)) {
+            return res.status(400).json({
+                error: 'Estado administrativo inválido'
+            });
+        }
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const result = await pool.query(
+            `UPDATE amenidad
+             SET estado_administrativo = $1
+             WHERE id_amenidad = $2
+               AND id_condominio = $3
+             RETURNING id_amenidad, id_condominio, estado_administrativo`,
+            [estado_administrativo, id, idCondominio]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Amenidad no encontrada'
+            });
+        }
+
+        res.json({
+            mensaje: 'Estado actualizado correctamente',
+            amenidad: result.rows[0]
+        });
+
+    } catch (err) {
+        console.error('Error al actualizar estado de amenidad:', err);
+
+        res.status(500).json({
+            error: 'Error al actualizar el estado de la amenidad'
+        });
+    }
+});
+
+
+// Registrar nueva amenidad
+app.post('/api/amenidades', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const {
+            nombre_amenidad,
+            descripcion,
+            ubicacion,
+            capacidad,
+            hora_inicio,
+            hora_fin,
+            duracion_minima,
+            duracion_maxima,
+            anticipacion_maxima,
+            costo_reserva,
+            deposito,
+            requiere_aprobacion,
+            estado_administrativo
+        } = req.body || {};
+
+        const enteroPositivo = (valor) =>
+            Number.isSafeInteger(valor) && valor > 0;
+
+        const numeroNoNegativo = (valor) =>
+            typeof valor === 'number' &&
+            Number.isFinite(valor) &&
+            valor >= 0;
+
+        const horarioValido = (valor) =>
+            typeof valor === 'string' &&
+            /^([01]\d|2[0-3]):[0-5]\d$/.test(valor);
+
+        if (
+            typeof nombre_amenidad !== 'string' ||
+            !nombre_amenidad.trim() ||
+            typeof ubicacion !== 'string' ||
+            !ubicacion.trim() ||
+            (descripcion != null && typeof descripcion !== 'string')
+        ) {
+            return res.status(400).json({
+                error: 'Verifica el nombre, la ubicación y la descripción'
+            });
+        }
+
+        if (!enteroPositivo(capacidad)) {
+            return res.status(400).json({
+                error: 'La capacidad debe ser un entero mayor que cero'
+            });
+        }
+
+        if (
+            !horarioValido(hora_inicio) ||
+            !horarioValido(hora_fin) ||
+            hora_fin <= hora_inicio
+        ) {
+            return res.status(400).json({
+                error: 'El horario de la amenidad no es válido'
+            });
+        }
+
+        const horasDisponibles =
+            (Number(hora_fin.slice(0, 2)) * 60 +
+             Number(hora_fin.slice(3, 5)) -
+             Number(hora_inicio.slice(0, 2)) * 60 -
+             Number(hora_inicio.slice(3, 5))) / 60;
+
+        if (
+            !enteroPositivo(duracion_minima) ||
+            !enteroPositivo(duracion_maxima) ||
+            duracion_maxima < duracion_minima ||
+            duracion_maxima > horasDisponibles
+        ) {
+            return res.status(400).json({
+                error: 'Las duraciones deben ser válidas y estar dentro del horario disponible'
+            });
+        }
+
+        if (!enteroPositivo(anticipacion_maxima)) {
+            return res.status(400).json({
+                error: 'La anticipación máxima debe ser un entero positivo'
+            });
+        }
+
+        if (
+            !numeroNoNegativo(costo_reserva) ||
+            !numeroNoNegativo(deposito)
+        ) {
+            return res.status(400).json({
+                error: 'El costo y el depósito deben ser valores no negativos'
+            });
+        }
+
+        if (typeof requiere_aprobacion !== 'boolean') {
+            return res.status(400).json({
+                error: 'La configuración de aprobación no es válida'
+            });
+        }
+
+        if (!['Activa', 'Mantenimiento', 'Inactiva'].includes(estado_administrativo)) {
+            return res.status(400).json({
+                error: 'Estado administrativo inválido'
+            });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO amenidad (
+                id_condominio,
+                nombre_amenidad,
+                descripcion,
+                ubicacion,
+                capacidad,
+                hora_inicio,
+                hora_fin,
+                duracion_minima,
+                duracion_maxima,
+                anticipacion_maxima,
+                costo_reserva,
+                deposito,
+                requiere_aprobacion,
+                estado_administrativo
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13, $14
+            )
+            RETURNING *`,
+            [
+                idCondominio,
+                nombre_amenidad.trim(),
+                descripcion?.trim() || null,
+                ubicacion.trim(),
+                capacidad,
+                hora_inicio,
+                hora_fin,
+                duracion_minima,
+                duracion_maxima,
+                anticipacion_maxima,
+                costo_reserva,
+                deposito,
+                requiere_aprobacion,
+                estado_administrativo
+            ]
+        );
+
+        res.status(201).json({
+            mensaje: 'Amenidad registrada correctamente',
+            amenidad: result.rows[0]
+        });
+
+    } catch (err) {
+        console.error('Error al registrar amenidad:', err);
+
+        res.status(500).json({
+            error: 'Error al registrar la amenidad'
+        });
+    }
+});
+
+
+// Obtener amenidad por ID
+
+// Obtener detalle completo de una amenidad
+app.get('/api/amenidades/:id', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (
+            !/^\d+$/.test(id) ||
+            !Number.isSafeInteger(Number(id)) ||
+            Number(id) < 1
+        ) {
+            return res.status(400).json({
+                error: 'ID de amenidad inválido'
+            });
+        }
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const query = `
+            SELECT
+                a.id_amenidad,
+                a.id_condominio,
+                a.nombre_amenidad,
+                a.descripcion,
+                a.ubicacion,
+                a.capacidad,
+                TO_CHAR(a.hora_inicio, 'HH24:MI') AS hora_inicio,
+                TO_CHAR(a.hora_fin, 'HH24:MI') AS hora_fin,
+                a.duracion_minima,
+                a.duracion_maxima,
+                a.anticipacion_maxima,
+                a.costo_reserva,
+                a.deposito,
+                a.requiere_aprobacion,
+                a.estado_administrativo,
+
+                CASE
+                    WHEN a.estado_administrativo <> 'Activa'
+                        THEN 'No disponible'
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM reserva r
+                        WHERE r.id_amenidad = a.id_amenidad
+                          AND r.estado_reserva = 'CONFIRMADA'
+                          AND r.fecha_inicio <= LOCALTIMESTAMP
+                          AND r.fecha_fin > LOCALTIMESTAMP
+                    )
+                        THEN 'Ocupada'
+                    ELSE 'Disponible'
+                END AS estado_actual,
+
+                (
+                    SELECT TO_CHAR(MAX(r.fecha_fin), 'HH24:MI')
+                    FROM reserva r
+                    WHERE r.id_amenidad = a.id_amenidad
+                      AND r.estado_reserva = 'CONFIRMADA'
+                      AND r.fecha_inicio <= LOCALTIMESTAMP
+                      AND r.fecha_fin > LOCALTIMESTAMP
+                ) AS ocupada_hasta,
+
+                (
+                    SELECT json_build_object(
+                        'fecha', TO_CHAR(r.fecha_inicio, 'YYYY-MM-DD'),
+                        'horaInicio', TO_CHAR(r.fecha_inicio, 'HH24:MI'),
+                        'horaFin', TO_CHAR(r.fecha_fin, 'HH24:MI'),
+                        'residente', COALESCE(
+                            NULLIF(
+                                TRIM(CONCAT_WS(' ', u.nombre, u.apellido)),
+                                ''
+                            ),
+                            'Residente no identificado'
+                        )
+                    )
+                    FROM reserva r
+                    LEFT JOIN usuario u
+                        ON u.id_usuario = r.id_residente
+                       AND u.id_condominio = a.id_condominio
+                    WHERE r.id_amenidad = a.id_amenidad
+                      AND r.estado_reserva = 'CONFIRMADA'
+                      AND r.fecha_inicio > LOCALTIMESTAMP
+                    ORDER BY r.fecha_inicio ASC
+                    LIMIT 1
+                ) AS proxima_reserva
+
+            FROM amenidad a
+            WHERE a.id_amenidad = $1
+              AND a.id_condominio = $2;
+        `;
+
+        const result = await pool.query(query, [
+            id,
+            idCondominio
+        ]);
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Amenidad no encontrada'
+            });
+        }
+
+        res.json(result.rows[0]);
+
+    } catch (err) {
+        console.error('Error al consultar detalle de amenidad:', err);
+
+        res.status(500).json({
+            error: 'Error al consultar la amenidad'
+        });
+    }
+});
+
+
+
+// Actualizar amenidad
+app.put('/api/amenidades/:id', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1) {
+            return res.status(400).json({
+                error: 'ID de amenidad inválido'
+            });
+        }
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const {
+            nombre_amenidad,
+            descripcion,
+            ubicacion,
+            capacidad,
+            hora_inicio,
+            hora_fin,
+            duracion_minima,
+            duracion_maxima,
+            anticipacion_maxima,
+            costo_reserva,
+            deposito,
+            requiere_aprobacion,
+            estado_administrativo
+        } = req.body || {};
+
+        const enteroPositivo = (valor) =>
+            Number.isSafeInteger(valor) && valor > 0;
+
+        const numeroNoNegativo = (valor) =>
+            typeof valor === 'number' &&
+            Number.isFinite(valor) &&
+            valor >= 0;
+
+        const horarioValido = (valor) =>
+            typeof valor === 'string' &&
+            /^([01]\d|2[0-3]):[0-5]\d$/.test(valor);
+
+        if (
+            typeof nombre_amenidad !== 'string' ||
+            !nombre_amenidad.trim() ||
+            typeof ubicacion !== 'string' ||
+            !ubicacion.trim() ||
+            (descripcion != null && typeof descripcion !== 'string')
+        ) {
+            return res.status(400).json({
+                error: 'Verifica el nombre, la ubicación y la descripción'
+            });
+        }
+
+        if (!enteroPositivo(capacidad)) {
+            return res.status(400).json({
+                error: 'La capacidad debe ser un entero mayor que cero'
+            });
+        }
+
+        if (
+            !horarioValido(hora_inicio) ||
+            !horarioValido(hora_fin) ||
+            hora_fin <= hora_inicio
+        ) {
+            return res.status(400).json({
+                error: 'El horario de la amenidad no es válido'
+            });
+        }
+
+        const horasDisponibles =
+            (Number(hora_fin.slice(0, 2)) * 60 +
+             Number(hora_fin.slice(3, 5)) -
+             Number(hora_inicio.slice(0, 2)) * 60 -
+             Number(hora_inicio.slice(3, 5))) / 60;
+
+        if (
+            !enteroPositivo(duracion_minima) ||
+            !enteroPositivo(duracion_maxima) ||
+            duracion_maxima < duracion_minima ||
+            duracion_maxima > horasDisponibles
+        ) {
+            return res.status(400).json({
+                error: 'Las duraciones deben estar dentro del horario disponible'
+            });
+        }
+
+        if (!enteroPositivo(anticipacion_maxima)) {
+            return res.status(400).json({
+                error: 'La anticipación máxima debe ser un entero positivo'
+            });
+        }
+
+        if (
+            !numeroNoNegativo(costo_reserva) ||
+            !numeroNoNegativo(deposito)
+        ) {
+            return res.status(400).json({
+                error: 'El costo y el depósito deben ser valores no negativos'
+            });
+        }
+
+        if (typeof requiere_aprobacion !== 'boolean') {
+            return res.status(400).json({
+                error: 'La configuración de aprobación no es válida'
+            });
+        }
+
+        if (!['Activa', 'Mantenimiento', 'Inactiva'].includes(estado_administrativo)) {
+            return res.status(400).json({
+                error: 'Estado administrativo inválido'
+            });
+        }
+
+        const result = await pool.query(
+            `UPDATE amenidad
+             SET
+                nombre_amenidad = $1,
+                descripcion = $2,
+                ubicacion = $3,
+                capacidad = $4,
+                hora_inicio = $5,
+                hora_fin = $6,
+                duracion_minima = $7,
+                duracion_maxima = $8,
+                anticipacion_maxima = $9,
+                costo_reserva = $10,
+                deposito = $11,
+                requiere_aprobacion = $12,
+                estado_administrativo = $13
+             WHERE id_amenidad = $14
+               AND id_condominio = $15
+             RETURNING *`,
+            [
+                nombre_amenidad.trim(),
+                descripcion?.trim() || null,
+                ubicacion.trim(),
+                capacidad,
+                hora_inicio,
+                hora_fin,
+                duracion_minima,
+                duracion_maxima,
+                anticipacion_maxima,
+                costo_reserva,
+                deposito,
+                requiere_aprobacion,
+                estado_administrativo,
+                id,
+                idCondominio
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Amenidad no encontrada'
+            });
+        }
+
+        res.json({
+            mensaje: 'Amenidad actualizada correctamente',
+            amenidad: result.rows[0]
+        });
+
+    } catch (err) {
+        console.error('Error al actualizar amenidad:', err);
+
+        res.status(500).json({
+            error: 'Error al actualizar la amenidad'
+        });
+    }
+});
+
+
+// Obtener reservaciones del condominio
+app.get('/api/reservas', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+
+        if (!idCondominio) {
+            return res.status(403).json({
+                error: 'El administrador no tiene un condominio asignado'
+            });
+        }
+
+        const { estado } = req.query;
+
+        const estadosPermitidos = [
+            'PENDIENTE',
+            'CONFIRMADA',
+            'RECHAZADA',
+            'CANCELADA'
+        ];
+
+        if (
+            estado !== undefined &&
+            (typeof estado !== 'string' ||
+             !estadosPermitidos.includes(estado))
+        ) {
+            return res.status(400).json({
+                error: 'Filtro de estado inválido'
+            });
+        }
+
+        const query = `
+            SELECT
+                r.id_reserva,
+                r.id_amenidad,
+                r.id_residente,
+                r.estado_reserva,
+
+                TO_CHAR(
+                    r.fecha_inicio,
+                    'YYYY-MM-DD'
+                ) AS fecha,
+
+                TO_CHAR(
+                    r.fecha_inicio,
+                    'HH24:MI'
+                ) AS hora_inicio,
+
+                TO_CHAR(
+                    r.fecha_fin,
+                    'HH24:MI'
+                ) AS hora_fin,
+
+                TO_CHAR(
+                    r.fecha_inicio,
+                    'YYYY-MM-DD HH24:MI'
+                ) AS fecha_inicio,
+
+                TO_CHAR(
+                    r.fecha_fin,
+                    'YYYY-MM-DD HH24:MI'
+                ) AS fecha_fin,
+
+                a.nombre_amenidad,
+                a.ubicacion,
+
+                CONCAT_WS(
+                    ' ',
+                    u.nombre,
+                    u.apellido
+                ) AS nombre_residente,
+
+                u.correo AS correo_residente,
+
+                a.requiere_aprobacion
+
+            FROM reserva r
+
+            INNER JOIN amenidad a
+                ON a.id_amenidad = r.id_amenidad
+
+            INNER JOIN residente residente
+                ON residente.id_usuario = r.id_residente
+
+            INNER JOIN usuario u
+                ON u.id_usuario = residente.id_usuario
+                AND u.id_condominio = a.id_condominio
+
+            WHERE a.id_condominio = $1
+              AND ($2::VARCHAR IS NULL
+                   OR r.estado_reserva = $2)
+
+            ORDER BY
+                CASE
+                    WHEN r.estado_reserva = 'PENDIENTE' THEN 0
+                    ELSE 1
+                END,
+                r.fecha_inicio ASC,
+                r.id_reserva ASC;
+        `;
+
+        const result = await pool.query(query, [
+            idCondominio,
+            estado || null
+        ]);
+
+        res.json(result.rows);
+
+    } catch (err) {
+        console.error('Error al consultar reservaciones:', err);
+
+        res.status(500).json({
+            error: 'Error al consultar las reservaciones'
+        });
+    }
+});
+
+
+// Aprobar o rechazar una solicitud de reservación
+app.patch('/api/reservas/:id/estado', requiereRol('ADMIN'), async (req, res) => {
+    const { id } = req.params;
+    const { estado_reserva } = req.body || {};
+    const idCondominio = req.session.usuario.id_condominio;
+
+    if (!/^\d+$/.test(id) ||
+        !Number.isSafeInteger(Number(id)) ||
+        Number(id) < 1) {
+        return res.status(400).json({
+            error: 'ID de reservación inválido'
+        });
+    }
+
+    if (!['CONFIRMADA', 'RECHAZADA'].includes(estado_reserva)) {
+        return res.status(400).json({
+            error: 'La solicitud solamente puede aprobarse o rechazarse'
+        });
+    }
+
+    if (!idCondominio) {
+        return res.status(403).json({
+            error: 'El administrador no tiene un condominio asignado'
+        });
+    }
+
+    let client;
+
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+
+        // Identificar la amenidad a la que pertenece la reserva.
+        const identificacion = await client.query(
+            `SELECT r.id_amenidad
+             FROM reserva r
+             INNER JOIN amenidad a
+                 ON a.id_amenidad = r.id_amenidad
+             WHERE r.id_reserva = $1
+               AND a.id_condominio = $2`,
+            [id, idCondominio]
+        );
+
+        if (identificacion.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                error: 'Reservación no encontrada'
+            });
+        }
+
+        const idAmenidad = identificacion.rows[0].id_amenidad;
+
+        // Bloquear la amenidad para serializar aprobaciones
+        // concurrentes sobre el mismo espacio.
+        const amenidadResult = await client.query(
+            `SELECT id_amenidad, estado_administrativo
+             FROM amenidad
+             WHERE id_amenidad = $1
+               AND id_condominio = $2
+             FOR UPDATE`,
+            [idAmenidad, idCondominio]
+        );
+
+        if (amenidadResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                error: 'Amenidad no encontrada'
+            });
+        }
+
+        // Bloquear la solicitud antes de cambiar su estado.
+        const reservaResult = await client.query(
+            `SELECT
+                r.id_reserva,
+                r.id_amenidad,
+                r.fecha_inicio,
+                r.fecha_fin,
+                r.estado_reserva
+             FROM reserva r
+             INNER JOIN amenidad a
+                 ON a.id_amenidad = r.id_amenidad
+             WHERE r.id_reserva = $1
+               AND a.id_condominio = $2
+             FOR UPDATE OF r`,
+            [id, idCondominio]
+        );
+
+        const reserva = reservaResult.rows[0];
+
+        if (!reserva || reserva.estado_reserva !== 'PENDIENTE') {
+            await client.query('ROLLBACK');
+
+            return res.status(409).json({
+                error: 'Solamente pueden procesarse solicitudes pendientes'
+            });
+        }
+
+        if (estado_reserva === 'CONFIRMADA') {
+            if (amenidadResult.rows[0].estado_administrativo !== 'Activa') {
+                await client.query('ROLLBACK');
+
+                return res.status(409).json({
+                    error: 'La amenidad no está activa'
+                });
+            }
+
+            // Evitar aprobar una reserva que ya comenzó.
+            const fechaResult = await client.query(
+                `SELECT $1::timestamp <= LOCALTIMESTAMP AS iniciada`,
+                [reserva.fecha_inicio]
+            );
+
+            if (fechaResult.rows[0].iniciada) {
+                await client.query('ROLLBACK');
+
+                return res.status(409).json({
+                    error: 'No se puede aprobar una reservación que ya comenzó'
+                });
+            }
+
+            // Validar que no exista otra reserva confirmada
+            // con horarios superpuestos.
+            const conflicto = await client.query(
+                `SELECT id_reserva
+                 FROM reserva
+                 WHERE id_amenidad = $1
+                   AND id_reserva <> $2
+                   AND estado_reserva = 'CONFIRMADA'
+                   AND fecha_inicio < $3
+                   AND fecha_fin > $4
+                 LIMIT 1`,
+                [
+                    reserva.id_amenidad,
+                    reserva.id_reserva,
+                    reserva.fecha_fin,
+                    reserva.fecha_inicio
+                ]
+            );
+
+            if (conflicto.rows.length > 0) {
+                await client.query('ROLLBACK');
+
+                return res.status(409).json({
+                    error: 'La amenidad ya tiene una reservación confirmada en ese horario'
+                });
+            }
+        }
+
+        const actualizacion = await client.query(
+            `UPDATE reserva
+             SET estado_reserva = $1
+             WHERE id_reserva = $2
+               AND estado_reserva = 'PENDIENTE'
+             RETURNING
+                id_reserva,
+                id_amenidad,
+                id_residente,
+                fecha_inicio,
+                fecha_fin,
+                estado_reserva`,
+            [estado_reserva, id]
+        );
+
+        await client.query('COMMIT');
+
+        res.json({
+            mensaje: estado_reserva === 'CONFIRMADA'
+                ? 'Reservación aprobada correctamente'
+                : 'Reservación rechazada correctamente',
+            reserva: actualizacion.rows[0]
+        });
+
+    } catch (err) {
+        if (client) {
+            try {
+                await client.query('ROLLBACK');
+            } catch (rollbackError) {
+                console.error('Error al revertir reservación:', rollbackError);
+            }
+        }
+
+        console.error('Error al procesar reservación:', err);
+
+        res.status(500).json({
+            error: 'Error al procesar la reservación'
+        });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, '0.0.0.0', () => {

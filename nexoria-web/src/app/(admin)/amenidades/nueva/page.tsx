@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState } from "react";
@@ -14,10 +15,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
+).replace(/\/$/, "");
+
 export default function NuevaAmenidadPage() {
   const router = useRouter();
 
   const [errores, setErrores] = useState<Record<string, string>>({});
+  const [errorServidor, setErrorServidor] = useState("");
+  const [guardando, setGuardando] = useState(false);
 
   const [form, setForm] = useState({
     nombre: "",
@@ -48,6 +55,8 @@ export default function NuevaAmenidadPage() {
       [name]: value,
     }));
 
+    setErrorServidor("");
+
     setErrores((prev) => {
       const nuevosErrores = { ...prev };
 
@@ -55,6 +64,7 @@ export default function NuevaAmenidadPage() {
 
       if (name === "horaInicio" || name === "horaFin") {
         delete nuevosErrores.horario;
+        delete nuevosErrores.duracionMaxima;
       }
 
       if (name === "duracionMinima") {
@@ -81,9 +91,13 @@ export default function NuevaAmenidadPage() {
       nuevosErrores.ubicacion = "La ubicación es obligatoria.";
     }
 
-    if (!form.capacidad || Number(form.capacidad) <= 0) {
+    if (
+      !form.capacidad ||
+      !Number.isSafeInteger(Number(form.capacidad)) ||
+      Number(form.capacidad) <= 0
+    ) {
       nuevosErrores.capacidad =
-        "La capacidad debe ser mayor que 0.";
+        "La capacidad debe ser un número entero mayor que 0.";
     }
 
     if (!form.horaInicio || !form.horaFin) {
@@ -94,14 +108,22 @@ export default function NuevaAmenidadPage() {
         "La hora de cierre debe ser posterior a la hora de apertura.";
     }
 
-    if (!form.duracionMinima || Number(form.duracionMinima) <= 0) {
+    if (
+      !form.duracionMinima ||
+      !Number.isSafeInteger(Number(form.duracionMinima)) ||
+      Number(form.duracionMinima) <= 0
+    ) {
       nuevosErrores.duracionMinima =
-        "La duración mínima debe ser mayor que 0.";
+        "La duración mínima debe ser un número entero mayor que 0.";
     }
 
-    if (!form.duracionMaxima || Number(form.duracionMaxima) <= 0) {
+    if (
+      !form.duracionMaxima ||
+      !Number.isSafeInteger(Number(form.duracionMaxima)) ||
+      Number(form.duracionMaxima) <= 0
+    ) {
       nuevosErrores.duracionMaxima =
-        "La duración máxima debe ser mayor que 0.";
+        "La duración máxima debe ser un número entero mayor que 0.";
     } else if (
       Number(form.duracionMaxima) < Number(form.duracionMinima)
     ) {
@@ -110,19 +132,49 @@ export default function NuevaAmenidadPage() {
     }
 
     if (
+      form.horaInicio &&
+      form.horaFin &&
+      form.horaFin > form.horaInicio
+    ) {
+      const [inicioHoras, inicioMinutos] =
+        form.horaInicio.split(":").map(Number);
+
+      const [finHoras, finMinutos] =
+        form.horaFin.split(":").map(Number);
+
+      const horasDisponibles =
+        ((finHoras * 60 + finMinutos) -
+          (inicioHoras * 60 + inicioMinutos)) / 60;
+
+      if (Number(form.duracionMaxima) > horasDisponibles) {
+        nuevosErrores.duracionMaxima =
+          "La duración máxima no puede superar el horario disponible.";
+      }
+    }
+
+    if (
       !form.anticipacionMaxima ||
+      !Number.isSafeInteger(Number(form.anticipacionMaxima)) ||
       Number(form.anticipacionMaxima) <= 0
     ) {
       nuevosErrores.anticipacionMaxima =
         "La anticipación máxima debe ser al menos de 1 día.";
     }
 
-    if (form.costo !== "" && Number(form.costo) < 0) {
+    if (
+      form.costo !== "" &&
+      (!Number.isFinite(Number(form.costo)) ||
+        Number(form.costo) < 0)
+    ) {
       nuevosErrores.costo =
         "El costo no puede ser negativo.";
     }
 
-    if (form.deposito !== "" && Number(form.deposito) < 0) {
+    if (
+      form.deposito !== "" &&
+      (!Number.isFinite(Number(form.deposito)) ||
+        Number(form.deposito) < 0)
+    ) {
       nuevosErrores.deposito =
         "El depósito no puede ser negativo.";
     }
@@ -132,17 +184,67 @@ export default function NuevaAmenidadPage() {
     return Object.keys(nuevosErrores).length === 0;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!validarFormulario()) {
+    if (guardando || !validarFormulario()) {
       return;
     }
 
-    console.log("Nueva amenidad:", form);
+    try {
+      setGuardando(true);
+      setErrorServidor("");
 
-    // Más adelante aquí irá la petición al backend.
-    router.push("/amenidades");
+      const datosAmenidad = {
+        nombre_amenidad: form.nombre.trim(),
+        descripcion: form.descripcion.trim(),
+        ubicacion: form.ubicacion.trim(),
+        capacidad: Number(form.capacidad),
+        hora_inicio: form.horaInicio,
+        hora_fin: form.horaFin,
+        duracion_minima: Number(form.duracionMinima),
+        duracion_maxima: Number(form.duracionMaxima),
+        anticipacion_maxima: Number(form.anticipacionMaxima),
+        costo_reserva:
+          form.costo === "" ? 0 : Number(form.costo),
+        deposito:
+          form.deposito === "" ? 0 : Number(form.deposito),
+        requiere_aprobacion: form.requiereAprobacion,
+        estado_administrativo: form.estadoAdministrativo,
+      };
+
+      const respuesta = await fetch(
+        `${API_URL}/api/amenidades`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(datosAmenidad),
+        }
+      );
+
+      const resultado = await respuesta.json();
+
+      if (!respuesta.ok) {
+        throw new Error(
+          resultado.error ||
+            "No se pudo registrar la amenidad."
+        );
+      }
+
+      router.push("/amenidades");
+      router.refresh();
+    } catch (error) {
+      setErrorServidor(
+        error instanceof Error
+          ? error.message
+          : "Ocurrió un error al registrar la amenidad."
+      );
+    } finally {
+      setGuardando(false);
+    }
   };
 
   return (
@@ -167,6 +269,15 @@ export default function NuevaAmenidadPage() {
           </p>
         </div>
       </div>
+
+      {errorServidor && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+        >
+          {errorServidor}
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* INFORMACIÓN GENERAL */}
@@ -230,6 +341,7 @@ export default function NuevaAmenidadPage() {
                   onChange={handleChange}
                   placeholder="Ej. 50"
                   min="1"
+                  step="1"
                   className={inputClass(!!errores.capacidad)}
                 />
               </FormField>
@@ -329,6 +441,7 @@ export default function NuevaAmenidadPage() {
                   value={form.duracionMinima}
                   onChange={handleChange}
                   min="1"
+                  step="1"
                   className={inputClass(
                     !!errores.duracionMinima
                   )}
@@ -351,6 +464,7 @@ export default function NuevaAmenidadPage() {
                   value={form.duracionMaxima}
                   onChange={handleChange}
                   min="1"
+                  step="1"
                   className={inputClass(
                     !!errores.duracionMaxima
                   )}
@@ -373,6 +487,7 @@ export default function NuevaAmenidadPage() {
                   value={form.anticipacionMaxima}
                   onChange={handleChange}
                   min="1"
+                  step="1"
                   className={inputClass(
                     !!errores.anticipacionMaxima
                   )}
@@ -493,9 +608,10 @@ export default function NuevaAmenidadPage() {
 
           <button
             type="submit"
-            className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800"
+            disabled={guardando}
+            className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Guardar amenidad
+            {guardando ? "Guardando..." : "Guardar amenidad"}
           </button>
         </div>
       </form>

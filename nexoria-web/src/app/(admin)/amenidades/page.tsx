@@ -1,6 +1,7 @@
+
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Search,
   Plus,
@@ -9,8 +10,16 @@ import {
   Wallet,
   MoreVertical,
   MapPin,
+  CalendarDays,
 } from "lucide-react";
 import Link from "next/link";
+
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
+).replace(/\/$/, "");
+
+type EstadoAdministrativo = "Activa" | "Mantenimiento" | "Inactiva";
+type EstadoActual = "Disponible" | "Ocupada" | "No disponible";
 
 type Amenidad = {
   id: number;
@@ -21,64 +30,110 @@ type Amenidad = {
   horaInicio: string;
   horaFin: string;
   costo: number;
-  estadoAdministrativo: "Activa" | "Mantenimiento" | "Inactiva";
-  estadoActual: "Disponible" | "Ocupada" | "No disponible";
+  estadoAdministrativo: EstadoAdministrativo;
+  estadoActual: EstadoActual;
   proximaReserva?: string;
   ocupadaHasta?: string;
 };
 
-const amenidadesIniciales: Amenidad[] = [
-  {
-    id: 1,
-    nombre: "Salón Social",
-    descripcion: "Espacio para reuniones, convivios y eventos.",
-    capacidad: 50,
-    ubicacion: "Casa Club",
-    horaInicio: "08:00",
-    horaFin: "22:00",
-    costo: 250,
-    estadoAdministrativo: "Activa",
-    estadoActual: "Disponible",
-    proximaReserva: "Hoy · 15:00",
-  },
-  {
-    id: 2,
-    nombre: "Cancha Deportiva",
-    descripcion: "Área deportiva para actividades recreativas.",
-    capacidad: 20,
-    ubicacion: "Área deportiva",
-    horaInicio: "06:00",
-    horaFin: "21:00",
-    costo: 50,
-    estadoAdministrativo: "Activa",
-    estadoActual: "Ocupada",
-    ocupadaHasta: "13:00",
-  },
-  {
-    id: 3,
-    nombre: "Churrasquera",
-    descripcion: "Área equipada para reuniones y churrascos.",
-    capacidad: 15,
-    ubicacion: "Jardín central",
-    horaInicio: "10:00",
-    horaFin: "22:00",
-    costo: 100,
-    estadoAdministrativo: "Mantenimiento",
-    estadoActual: "No disponible",
-  },
-];
+type AmenidadAPI = {
+  id_amenidad: number;
+  id_condominio: number;
+  nombre_amenidad: string;
+  descripcion: string | null;
+  capacidad: number | null;
+  ubicacion: string | null;
+  hora_inicio: string | null;
+  hora_fin: string | null;
+  costo_reserva: number | string | null;
+  estado_administrativo: EstadoAdministrativo;
+  estado_actual: EstadoActual;
+  proxima_reserva: string | null;
+  ocupada_hasta: string | null;
+};
+
+
+
+function convertirAmenidad(datos: AmenidadAPI): Amenidad {
+  return {
+    id: datos.id_amenidad,
+    nombre: datos.nombre_amenidad,
+    descripcion: datos.descripcion || "",
+    capacidad: Number(datos.capacidad) || 0,
+    ubicacion: datos.ubicacion || "Sin ubicación",
+    horaInicio: datos.hora_inicio || "--:--",
+    horaFin: datos.hora_fin || "--:--",
+    costo: Number(datos.costo_reserva) || 0,
+    estadoAdministrativo: datos.estado_administrativo,
+    estadoActual: datos.estado_actual,
+    proximaReserva: datos.proxima_reserva || undefined,
+    ocupadaHasta: datos.ocupada_hasta || undefined,
+  };
+}
+
 
 export default function AmenidadesPage() {
-  const [amenidades, setAmenidades] =
-    useState(amenidadesIniciales);
+  const [amenidades, setAmenidades] = useState<Amenidad[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [filtroEstado, setFiltroEstado] = useState("Todos");
   const [menuAbierto, setMenuAbierto] = useState<number | null>(null);
   const [amenidadSeleccionada, setAmenidadSeleccionada] =
     useState<Amenidad | null>(null);
 
-  const [mostrarModalEstado, setMostrarModalEstado] =
-    useState(false);
+  const [mostrarModalEstado, setMostrarModalEstado] = useState(false);
+  const [cargando, setCargando] = useState(true);
+  const [guardandoEstado, setGuardandoEstado] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function cargarAmenidades() {
+      try {
+        setCargando(true);
+        setError("");
+
+        const respuesta = await fetch(`${API_URL}/api/amenidades`, {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (!respuesta.ok) {
+          throw new Error(
+            respuesta.status === 401
+              ? "Tu sesión ha expirado. Inicia sesión nuevamente."
+              : "No se pudieron cargar las amenidades."
+          );
+        }
+
+        const datos: AmenidadAPI[] = await respuesta.json();
+
+        if (!Array.isArray(datos)) {
+          throw new Error("La respuesta del servidor no es válida.");
+        }
+
+        setAmenidades(datos.map(convertirAmenidad));
+      } catch (err) {
+        if (controller.signal.aborted) return;
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Error al consultar las amenidades."
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setCargando(false);
+        }
+      }
+    }
+
+    cargarAmenidades();
+
+    return () => controller.abort();
+  }, []);
 
   const amenidadesFiltradas = amenidades.filter((amenidad) => {
     const coincideBusqueda =
@@ -92,38 +147,85 @@ export default function AmenidadesPage() {
     return coincideBusqueda && coincideEstado;
   });
 
-  const cambiarEstado = (
+  const cambiarEstado = async (
     nuevoEstado: Amenidad["estadoAdministrativo"]
   ) => {
-    if (!amenidadSeleccionada) return;
+    if (!amenidadSeleccionada || guardandoEstado) return;
 
-    setAmenidades((prev) =>
-      prev.map((amenidad) =>
-        amenidad.id === amenidadSeleccionada.id
-          ? {
-              ...amenidad,
-              estadoAdministrativo: nuevoEstado,
-              estadoActual:
-                nuevoEstado === "Activa"
-                  ? "Disponible"
-                  : "No disponible",
-            }
-          : amenidad
-      )
-    );
+    try {
+      setGuardandoEstado(true);
+      setError("");
 
-    setMostrarModalEstado(false);
-    setAmenidadSeleccionada(null);
-    setMenuAbierto(null);
+      const respuesta = await fetch(
+        `${API_URL}/api/amenidades/${amenidadSeleccionada.id}/estado`,
+        {
+          method: "PATCH",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            estado_administrativo: nuevoEstado,
+          }),
+        }
+      );
+
+      const resultado = await respuesta.json();
+
+      if (!respuesta.ok) {
+        throw new Error(
+          resultado.error || "No se pudo actualizar el estado."
+        );
+      }
+
+      // Consultar nuevamente el backend para obtener
+      // la disponibilidad y las reservas actualizadas.
+      const respuestaListado = await fetch(
+        `${API_URL}/api/amenidades`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        }
+      );
+
+      if (!respuestaListado.ok) {
+        throw new Error(
+          "El estado se guardó, pero no se pudo actualizar el listado."
+        );
+      }
+
+      const datos: AmenidadAPI[] = await respuestaListado.json();
+
+      if (!Array.isArray(datos)) {
+        throw new Error("La respuesta del servidor no es válida.");
+      }
+
+      setAmenidades(datos.map(convertirAmenidad));
+
+      setMostrarModalEstado(false);
+      setAmenidadSeleccionada(null);
+      setMenuAbierto(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Error al cambiar el estado de la amenidad."
+      );
+    } finally {
+      setGuardandoEstado(false);
+    }
   };
 
   const total = amenidades.length;
+
   const disponibles = amenidades.filter(
     (a) => a.estadoActual === "Disponible"
   ).length;
+
   const ocupadas = amenidades.filter(
     (a) => a.estadoActual === "Ocupada"
   ).length;
+
   const noDisponibles = amenidades.filter(
     (a) => a.estadoActual === "No disponible"
   ).length;
@@ -132,20 +234,43 @@ export default function AmenidadesPage() {
     <main className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Amenidades</h1>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Amenidades
+          </h1>
           <p className="mt-1 text-sm text-slate-500">
             Administra los espacios comunes disponibles para los residentes.
           </p>
         </div>
 
-        <Link
-          href="/amenidades/nueva"
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium !text-white transition hover:bg-slate-800"
-        >
-          <Plus size={18} />
-          Nueva amenidad
-        </Link>
+        
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/amenidades/reservaciones"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            <CalendarDays size={18} />
+            Ver reservaciones
+          </Link>
+
+          <Link
+            href="/amenidades/nueva"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium !text-white transition hover:bg-slate-800"
+          >
+            <Plus size={18} />
+            Nueva amenidad
+          </Link>
+        </div>
+
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+        >
+          {error}
+        </div>
+      )}
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <ResumenCard titulo="Total" valor={total} />
@@ -182,208 +307,237 @@ export default function AmenidadesPage() {
         </select>
       </section>
 
-      <section className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {amenidadesFiltradas.map((amenidad) => (
-          <article
-            key={amenidad.id}
-            className="relative rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900">
-                  {amenidad.nombre}
-                </h2>
+      {cargando ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          Cargando amenidades...
+        </div>
+      ) : amenidadesFiltradas.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          {error
+            ? "No se pudo mostrar el listado de amenidades."
+            : amenidades.length === 0
+            ? "Todavía no hay amenidades registradas."
+            : "No se encontraron amenidades con los filtros seleccionados."}
+        </div>
+      ) : (
+        <section className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {amenidadesFiltradas.map((amenidad) => (
+            <article
+              key={amenidad.id}
+              className="relative rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    {amenidad.nombre}
+                  </h2>
 
-                <p className="mt-1 text-sm leading-6 text-slate-500">
-                  {amenidad.descripcion}
-                </p>
+                  <p className="mt-1 text-sm leading-6 text-slate-500">
+                    {amenidad.descripcion}
+                  </p>
+                </div>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMenuAbierto(
+                        menuAbierto === amenidad.id
+                          ? null
+                          : amenidad.id
+                      )
+                    }
+                    className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                    aria-label="Opciones de amenidad"
+                  >
+                    <MoreVertical size={18} />
+                  </button>
+
+                  {menuAbierto === amenidad.id && (
+                    <div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                      <Link
+                        href={`/amenidades/${amenidad.id}`}
+                        className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        Ver detalle
+                      </Link>
+
+                      <Link
+                        href={`/amenidades/${amenidad.id}/editar`}
+                        className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        Editar amenidad
+                      </Link>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAmenidadSeleccionada(amenidad);
+                          setMostrarModalEstado(true);
+                          setMenuAbierto(null);
+                        }}
+                        className="block w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        Cambiar estado
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="relative">
-                <button
-                  onClick={() =>
-                    setMenuAbierto(
-                      menuAbierto === amenidad.id ? null : amenidad.id
-                    )
-                  }
-                  className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-                >
-                  <MoreVertical size={18} />
-                </button>
+              <div className="mt-5 space-y-3 text-sm text-slate-600">
+                <InfoRow
+                  icon={<Users size={17} />}
+                  texto={`${amenidad.capacidad} personas`}
+                />
 
-                {menuAbierto === amenidad.id && (
-                  <div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                    <Link
-                      href={`/amenidades/${amenidad.id}`}
-                      className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                    >
-                      Ver detalle
-                    </Link>
+                <InfoRow
+                  icon={<MapPin size={17} />}
+                  texto={amenidad.ubicacion}
+                />
 
-                    <Link
-                      href={`/amenidades/${amenidad.id}/editar`}
-                      className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-                    >
-                      Editar amenidad
-                    </Link>
+                <InfoRow
+                  icon={<Clock3 size={17} />}
+                  texto={`${amenidad.horaInicio} - ${amenidad.horaFin}`}
+                />
 
-                    <button
-                      onClick={() => {
-                        setAmenidadSeleccionada(amenidad);
-                        setMostrarModalEstado(true);
-                      }}
-                      className="block w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
-                    >
-                      Cambiar estado
-                    </button>
-                  </div>
+                <InfoRow
+                  icon={<Wallet size={17} />}
+                  texto={`Q${amenidad.costo.toFixed(2)}`}
+                />
+              </div>
+
+              <div className="mt-5 border-t border-slate-100 pt-4">
+                <EstadoActual
+                  estado={amenidad.estadoActual}
+                  ocupadaHasta={amenidad.ocupadaHasta}
+                />
+
+                {amenidad.proximaReserva && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Próxima reserva: {amenidad.proximaReserva}
+                  </p>
                 )}
               </div>
-            </div>
 
-            <div className="mt-5 space-y-3 text-sm text-slate-600">
-              <InfoRow
-                icon={<Users size={17} />}
-                texto={`${amenidad.capacidad} personas`}
-              />
+              <Link
+                href={`/amenidades/${amenidad.id}`}
+                className="mt-5 inline-flex text-sm font-medium text-slate-900 hover:underline"
+              >
+                Ver detalle
+              </Link>
+            </article>
+          ))}
+        </section>
+      )}
 
-              <InfoRow
-                icon={<MapPin size={17} />}
-                texto={amenidad.ubicacion}
-              />
-
-              <InfoRow
-                icon={<Clock3 size={17} />}
-                texto={`${amenidad.horaInicio} - ${amenidad.horaFin}`}
-              />
-
-              <InfoRow
-                icon={<Wallet size={17} />}
-                texto={`Q${amenidad.costo.toFixed(2)}`}
-              />
-            </div>
-
-            <div className="mt-5 border-t border-slate-100 pt-4">
-              <EstadoActual
-                estado={amenidad.estadoActual}
-                ocupadaHasta={amenidad.ocupadaHasta}
-              />
-
-              {amenidad.proximaReserva && (
-                <p className="mt-2 text-xs text-slate-500">
-                  Próxima reserva: {amenidad.proximaReserva}
-                </p>
-              )}
-            </div>
-
-            <Link
-              href={`/amenidades/${amenidad.id}`}
-              className="mt-5 inline-flex text-sm font-medium text-slate-900 hover:underline"
-            >
-              Ver detalle
-            </Link>
-          </article>
-        ))}
-      </section>
       {mostrarModalEstado && amenidadSeleccionada && (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-    <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-      <div>
-        <h2 className="text-lg font-semibold text-slate-900">
-          Cambiar estado
-        </h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                Cambiar estado
+              </h2>
 
-        <p className="mt-1 text-sm text-slate-500">
-          Selecciona el estado administrativo de{" "}
-          <span className="font-medium text-slate-700">
-            {amenidadSeleccionada.nombre}
-          </span>
-          .
-        </p>
-      </div>
+              <p className="mt-1 text-sm text-slate-500">
+                Selecciona el estado administrativo de{" "}
+                <span className="font-medium text-slate-700">
+                  {amenidadSeleccionada.nombre}
+                </span>
+                .
+              </p>
+            </div>
 
-      <div className="mt-6 space-y-3">
-        <button
-          onClick={() => cambiarEstado("Activa")}
-          className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50"
-        >
-          <div>
-            <p className="text-sm font-medium text-slate-900">
-              Activa
-            </p>
+            <div className="mt-6 space-y-3">
+              <button
+                type="button"
+                disabled={guardandoEstado}
+                onClick={() => cambiarEstado("Activa")}
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <div>
+                  <p className="text-sm font-medium text-slate-900">
+                    Activa
+                  </p>
 
-            <p className="mt-1 text-xs text-slate-500">
-              La amenidad puede recibir reservaciones.
-            </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    La amenidad puede recibir reservaciones.
+                  </p>
+                </div>
+
+                {amenidadSeleccionada.estadoAdministrativo ===
+                  "Activa" && (
+                  <span className="text-xs font-medium text-emerald-600">
+                    Actual
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={guardandoEstado}
+                onClick={() => cambiarEstado("Mantenimiento")}
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <div>
+                  <p className="text-sm font-medium text-slate-900">
+                    Mantenimiento
+                  </p>
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    Temporalmente no permite nuevas reservaciones.
+                  </p>
+                </div>
+
+                {amenidadSeleccionada.estadoAdministrativo ===
+                  "Mantenimiento" && (
+                  <span className="text-xs font-medium text-amber-600">
+                    Actual
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={guardandoEstado}
+                onClick={() => cambiarEstado("Inactiva")}
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                <div>
+                  <p className="text-sm font-medium text-slate-900">
+                    Inactiva
+                  </p>
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    La amenidad queda fuera de uso.
+                  </p>
+                </div>
+
+                {amenidadSeleccionada.estadoAdministrativo ===
+                  "Inactiva" && (
+                  <span className="text-xs font-medium text-rose-600">
+                    Actual
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                disabled={guardandoEstado}
+                onClick={() => {
+                  setMostrarModalEstado(false);
+                  setAmenidadSeleccionada(null);
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+              >
+                {guardandoEstado ? "Guardando..." : "Cancelar"}
+              </button>
+            </div>
           </div>
-
-          {amenidadSeleccionada.estadoAdministrativo ===
-            "Activa" && (
-            <span className="text-xs font-medium text-emerald-600">
-              Actual
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => cambiarEstado("Mantenimiento")}
-          className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50"
-        >
-          <div>
-            <p className="text-sm font-medium text-slate-900">
-              Mantenimiento
-            </p>
-
-            <p className="mt-1 text-xs text-slate-500">
-              Temporalmente no permite nuevas reservaciones.
-            </p>
-          </div>
-
-          {amenidadSeleccionada.estadoAdministrativo ===
-            "Mantenimiento" && (
-            <span className="text-xs font-medium text-amber-600">
-              Actual
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => cambiarEstado("Inactiva")}
-          className="flex w-full items-center justify-between rounded-xl border border-slate-200 px-4 py-3 text-left transition hover:bg-slate-50"
-        >
-          <div>
-            <p className="text-sm font-medium text-slate-900">
-              Inactiva
-            </p>
-
-            <p className="mt-1 text-xs text-slate-500">
-              La amenidad queda fuera de uso.
-            </p>
-          </div>
-
-          {amenidadSeleccionada.estadoAdministrativo ===
-            "Inactiva" && (
-            <span className="text-xs font-medium text-rose-600">
-              Actual
-            </span>
-          )}
-        </button>
-      </div>
-
-      <div className="mt-6 flex justify-end">
-        <button
-          onClick={() => {
-            setMostrarModalEstado(false);
-            setAmenidadSeleccionada(null);
-          }}
-          className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-        >
-          Cancelar
-        </button>
-      </div>
-    </div>
-  </div>
-)}
+        </div>
+      )}
     </main>
   );
 }
@@ -398,7 +552,9 @@ function ResumenCard({
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5">
       <p className="text-sm text-slate-500">{titulo}</p>
-      <p className="mt-2 text-2xl font-bold text-slate-900">{valor}</p>
+      <p className="mt-2 text-2xl font-bold text-slate-900">
+        {valor}
+      </p>
     </div>
   );
 }
@@ -422,7 +578,7 @@ function EstadoActual({
   estado,
   ocupadaHasta,
 }: {
-  estado: Amenidad["estadoActual"];
+  estado: EstadoActual;
   ocupadaHasta?: string;
 }) {
   const estilos = {
