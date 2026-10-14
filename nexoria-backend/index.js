@@ -2194,6 +2194,541 @@ app.patch('/api/reservas/:id/estado', requiereRol('ADMIN'), async (req, res) => 
     }
 });
 
+// ==========================================
+// CONFIGURACIÓN - CONSULTAR
+// ==========================================
+app.get('/api/configuracion', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+
+        const resultado = await pool.query(
+            `SELECT
+                c.id_condominio,
+                c.nombre_condominio,
+                c.direccion,
+                c.telefono,
+                c.correo_contacto,
+                cc.cuota_mensual,
+                cc.dia_limite_pago,
+                cc.recargo_mora
+             FROM condominio c
+             LEFT JOIN configuracion_condominio cc
+                ON cc.id_condominio = c.id_condominio
+             WHERE c.id_condominio = $1`,
+            [idCondominio]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Condominio no encontrado'
+            });
+        }
+
+        res.json(resultado.rows[0]);
+
+    } catch (error) {
+        console.error('Error al consultar configuración:', error);
+
+        res.status(500).json({
+            error: 'Error al consultar la configuración'
+        });
+    }
+});
+
+// ==========================================
+// CONFIGURACIÓN - ACTUALIZAR
+// ==========================================
+app.put('/api/configuracion', requiereRol('ADMIN'), async (req, res) => {
+    const {
+        nombre_condominio,
+        direccion,
+        telefono,
+        correo_contacto,
+        cuota_mensual,
+        dia_limite_pago,
+        recargo_mora
+    } = req.body;
+
+    const nombre = typeof nombre_condominio === 'string'
+        ? nombre_condominio.trim()
+        : '';
+
+    const direccionLimpia = typeof direccion === 'string'
+        ? direccion.trim()
+        : '';
+
+    const telefonoLimpio = typeof telefono === 'string'
+        ? telefono.trim()
+        : '';
+
+    const correoLimpio = typeof correo_contacto === 'string'
+        ? correo_contacto.trim()
+        : '';
+
+    const esNumeroValido = (valor) =>
+        valor !== null &&
+        valor !== undefined &&
+        valor !== '' &&
+        Number.isFinite(Number(valor));
+
+    if (!nombre || !direccionLimpia) {
+        return res.status(400).json({
+            error: 'El nombre y la dirección son obligatorios'
+        });
+    }
+
+    if (telefonoLimpio.length > 20 || correoLimpio.length > 150) {
+        return res.status(400).json({
+            error: 'El teléfono o correo supera la longitud permitida'
+        });
+    }
+
+    if (
+        !esNumeroValido(cuota_mensual) ||
+        !esNumeroValido(recargo_mora) ||
+        Number(cuota_mensual) < 0 ||
+        Number(recargo_mora) < 0 ||
+        !Number.isInteger(Number(dia_limite_pago)) ||
+        Number(dia_limite_pago) < 1 ||
+        Number(dia_limite_pago) > 31
+    ) {
+        return res.status(400).json({
+            error: 'Los parámetros financieros no son válidos'
+        });
+    }
+
+    const client = await pool.connect();
+
+    try {
+        await client.query('BEGIN');
+
+        const idCondominio = req.session.usuario.id_condominio;
+
+        const resultado = await client.query(
+            `UPDATE condominio
+             SET nombre_condominio = $1,
+                 direccion = $2,
+                 telefono = $3,
+                 correo_contacto = $4
+             WHERE id_condominio = $5
+             RETURNING id_condominio`,
+            [
+                nombre,
+                direccionLimpia,
+                telefonoLimpio || null,
+                correoLimpio || null,
+                idCondominio
+            ]
+        );
+
+        if (resultado.rowCount === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                error: 'Condominio no encontrado'
+            });
+        }
+
+        await client.query(
+            `INSERT INTO configuracion_condominio (
+                id_condominio,
+                cuota_mensual,
+                dia_limite_pago,
+                recargo_mora
+             )
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id_condominio)
+             DO UPDATE SET
+                cuota_mensual = EXCLUDED.cuota_mensual,
+                dia_limite_pago = EXCLUDED.dia_limite_pago,
+                recargo_mora = EXCLUDED.recargo_mora`,
+            [
+                idCondominio,
+                Number(cuota_mensual),
+                Number(dia_limite_pago),
+                Number(recargo_mora)
+            ]
+        );
+
+        await client.query('COMMIT');
+
+        res.json({
+            mensaje: 'Configuración guardada correctamente'
+        });
+
+    } catch (error) {
+        await client.query('ROLLBACK');
+
+        console.error('Error al actualizar configuración:', error);
+
+        res.status(500).json({
+            error: 'Error al guardar la configuración'
+        });
+    } finally {
+        client.release();
+    }
+});
+
+// ==========================================
+// PERFIL ADMINISTRADOR - CONSULTAR
+// ==========================================
+app.get('/api/perfil', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+
+        const resultado = await pool.query(
+            `SELECT
+                u.id_usuario,
+                u.nombre,
+                u.apellido,
+                u.correo,
+                u.telefono,
+                u.rol_usuario,
+                a.nivel_cargo
+             FROM usuario u
+             INNER JOIN administrador a
+                ON a.id_usuario = u.id_usuario
+             WHERE u.id_usuario = $1
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'ADMIN'`,
+            [id_usuario, id_condominio]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Perfil de administrador no encontrado'
+            });
+        }
+
+        return res.json(resultado.rows[0]);
+
+    } catch (error) {
+        console.error('Error al consultar perfil:', error);
+        return res.status(500).json({
+            error: 'Error al consultar el perfil'
+        });
+    }
+});
+
+// ==========================================
+// PERFIL ADMINISTRADOR - ACTUALIZAR
+// ==========================================
+app.put('/api/perfil', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const { nombre, apellido, correo, telefono } = req.body || {};
+
+        if (
+            typeof nombre !== 'string' ||
+            typeof apellido !== 'string' ||
+            typeof correo !== 'string' ||
+            typeof telefono !== 'string'
+        ) {
+            return res.status(400).json({
+                error: 'Los datos del perfil no son válidos'
+            });
+        }
+
+        const nombreLimpio = nombre.trim();
+        const apellidoLimpio = apellido.trim();
+        const correoLimpio = correo.trim().toLowerCase();
+        const telefonoLimpio = telefono.trim();
+
+        if (!nombreLimpio || !apellidoLimpio || !correoLimpio) {
+            return res.status(400).json({
+                error: 'Nombre, apellido y correo son obligatorios'
+            });
+        }
+
+        if (
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)
+        ) {
+            return res.status(400).json({
+                error: 'El correo electrónico no es válido'
+            });
+        }
+
+        if (
+            nombreLimpio.length > 100 ||
+            apellidoLimpio.length > 100 ||
+            correoLimpio.length > 150 ||
+            telefonoLimpio.length > 20
+        ) {
+            return res.status(400).json({
+                error: 'Uno o más campos superan la longitud permitida'
+            });
+        }
+
+        const resultado = await pool.query(
+            `UPDATE usuario u
+             SET nombre = $1,
+                 apellido = $2,
+                 correo = $3,
+                 telefono = $4
+             WHERE u.id_usuario = $5
+               AND u.id_condominio = $6
+               AND u.rol_usuario = 'ADMIN'
+               AND EXISTS (
+                   SELECT 1
+                   FROM administrador a
+                   WHERE a.id_usuario = u.id_usuario
+               )
+             RETURNING
+                 u.id_usuario,
+                 u.nombre,
+                 u.apellido,
+                 u.correo,
+                 u.telefono,
+                 u.rol_usuario`,
+            [
+                nombreLimpio,
+                apellidoLimpio,
+                correoLimpio,
+                telefonoLimpio || null,
+                id_usuario,
+                id_condominio
+            ]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Perfil de administrador no encontrado'
+            });
+        }
+
+        return res.json({
+            mensaje: 'Perfil actualizado correctamente',
+            usuario: resultado.rows[0]
+        });
+
+    } catch (error) {
+        if (error.code === '23505') {
+            return res.status(409).json({
+                error: 'El correo electrónico ya está registrado'
+            });
+        }
+
+        console.error('Error al actualizar perfil:', error);
+
+        return res.status(500).json({
+            error: 'Error al actualizar el perfil'
+        });
+    }
+});
+
+// ==========================================
+// PERFIL ADMINISTRADOR - CAMBIAR CONTRASEÑA
+// ==========================================
+app.put('/api/perfil/password', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+
+        const {
+            password_actual,
+            password_nueva
+        } = req.body || {};
+
+        if (
+            typeof password_actual !== 'string' ||
+            typeof password_nueva !== 'string' ||
+            !password_actual ||
+            !password_nueva
+        ) {
+            return res.status(400).json({
+                error: 'Debes ingresar la contraseña actual y la nueva'
+            });
+        }
+
+        if (
+            password_nueva.length < 8 ||
+            password_nueva.length > 72
+        ) {
+            return res.status(400).json({
+                error: 'La nueva contraseña debe tener entre 8 y 72 caracteres'
+            });
+        }
+
+        const resultado = await pool.query(
+            `SELECT u.password
+             FROM usuario u
+             INNER JOIN administrador a
+                ON a.id_usuario = u.id_usuario
+             WHERE u.id_usuario = $1
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'ADMIN'`,
+            [id_usuario, id_condominio]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Administrador no encontrado'
+            });
+        }
+
+        const passwordGuardada = resultado.rows[0].password;
+
+        const coincide = await bcrypt.compare(
+            password_actual,
+            passwordGuardada
+        );
+
+        if (!coincide) {
+            return res.status(400).json({
+                error: 'La contraseña actual es incorrecta'
+            });
+        }
+
+        const esLaMisma = await bcrypt.compare(
+            password_nueva,
+            passwordGuardada
+        );
+
+        if (esLaMisma) {
+            return res.status(400).json({
+                error: 'La nueva contraseña debe ser diferente de la actual'
+            });
+        }
+
+        const nuevoHash = await bcrypt.hash(password_nueva, 12);
+
+        const actualizacion = await pool.query(
+            `UPDATE usuario
+             SET password = $1
+             WHERE id_usuario = $2
+               AND id_condominio = $3
+               AND rol_usuario = 'ADMIN'
+               AND password = $4`,
+            [
+                nuevoHash,
+                id_usuario,
+                id_condominio,
+                passwordGuardada
+            ]
+        );
+
+        if (actualizacion.rowCount === 0) {
+            return res.status(409).json({
+                error: 'La contraseña fue modificada. Intenta nuevamente'
+            });
+        }
+
+        return res.json({
+            mensaje: 'Contraseña actualizada correctamente'
+        });
+
+    } catch (error) {
+        console.error('Error al cambiar contraseña:', error);
+
+        return res.status(500).json({
+            error: 'Error al actualizar la contraseña'
+        });
+    }
+});
+
+// ==========================================
+// NOTIFICACIONES - CONSULTAR
+// ==========================================
+app.get('/api/notificaciones', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+
+        const resultado = await pool.query(
+            `SELECT
+                id_notificacion,
+                tipo,
+                titulo,
+                descripcion,
+                leida,
+                fecha_creacion
+             FROM notificacion
+             WHERE id_usuario = $1
+               AND id_condominio = $2
+             ORDER BY fecha_creacion DESC, id_notificacion DESC
+             LIMIT 100`,
+            [id_usuario, id_condominio]
+        );
+
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al consultar notificaciones:', error);
+
+        return res.status(500).json({
+            error: 'Error al consultar notificaciones'
+        });
+    }
+});
+
+// ==========================================
+// NOTIFICACIONES - MARCAR COMO LEÍDA
+// ==========================================
+app.patch('/api/notificaciones/:id/leida', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const { id_usuario, id_condominio } = req.session.usuario;
+
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            return res.status(400).json({
+                error: 'Identificador de notificación inválido'
+            });
+        }
+
+        const resultado = await pool.query(
+            `UPDATE notificacion
+             SET leida = TRUE
+             WHERE id_notificacion = $1
+               AND id_usuario = $2
+               AND id_condominio = $3
+             RETURNING id_notificacion, leida`,
+            [id, id_usuario, id_condominio]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Notificación no encontrada'
+            });
+        }
+
+        return res.json({
+            mensaje: 'Notificación marcada como leída',
+            notificacion: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al actualizar notificación:', error);
+
+        return res.status(500).json({
+            error: 'Error al actualizar notificación'
+        });
+    }
+});
+
+// ==========================================
+// NOTIFICACIONES - MARCAR TODAS COMO LEÍDAS
+// ==========================================
+app.patch('/api/notificaciones/leer-todas', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+
+        const resultado = await pool.query(
+            `UPDATE notificacion
+             SET leida = TRUE
+             WHERE id_usuario = $1
+               AND id_condominio = $2
+               AND leida = FALSE`,
+            [id_usuario, id_condominio]
+        );
+
+        return res.json({
+            mensaje: 'Todas las notificaciones fueron marcadas como leídas',
+            actualizadas: resultado.rowCount
+        });
+    } catch (error) {
+        console.error('Error al actualizar notificaciones:', error);
+
+        return res.status(500).json({
+            error: 'Error al actualizar notificaciones'
+        });
+    }
+});
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;

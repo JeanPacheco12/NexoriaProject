@@ -1,6 +1,7 @@
+
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
   Building2,
@@ -10,6 +11,23 @@ import {
   Save,
   Settings,
 } from "lucide-react";
+
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
+).replace(/\/$/, "");
+
+type ResidentialSettings = {
+  name: string;
+  address: string;
+  phone: string;
+  email: string;
+};
+
+type FinancialSettings = {
+  monthlyFee: string;
+  paymentDay: string;
+  lateFee: string;
+};
 
 type NotificationSettings = {
   incidents: boolean;
@@ -27,40 +45,165 @@ type DisplaySettings = {
   theme: "light" | "dark";
 };
 
-export default function ConfigurationPage() {
-  const [residential, setResidential] = useState({
-    name: "Residencial Las Flores",
-    address: "Ciudad de Guatemala, Guatemala",
-    phone: "2222-0000",
-    email: "administracion@lasflores.com",
-  });
+type ConfiguracionAPI = {
+  id_condominio: number;
+  nombre_condominio: string;
+  direccion: string;
+  telefono: string | null;
+  correo_contacto: string | null;
+  cuota_mensual: string | number | null;
+  dia_limite_pago: number | null;
+  recargo_mora: string | number | null;
+};
 
-  const [financial, setFinancial] = useState({
-    monthlyFee: "500",
-    paymentDay: "10",
-    lateFee: "50",
-  });
+const defaultNotifications: NotificationSettings = {
+  incidents: true,
+  payments: true,
+  reservations: true,
+  visitors: false,
+  assemblies: true,
+};
+
+const defaultDisplay: DisplaySettings = {
+  density: "comfortable",
+  recordsPerPage: "10",
+  summaryCards: true,
+  secondaryInformation: true,
+  theme: "light",
+};
+
+const emptyResidential: ResidentialSettings = {
+  name: "",
+  address: "",
+  phone: "",
+  email: "",
+};
+
+const emptyFinancial: FinancialSettings = {
+  monthlyFee: "0",
+  paymentDay: "10",
+  lateFee: "0",
+};
+
+export default function ConfigurationPage() {
+  const [residential, setResidential] =
+    useState<ResidentialSettings>(emptyResidential);
+
+  const [financial, setFinancial] =
+    useState<FinancialSettings>(emptyFinancial);
 
   const [notifications, setNotifications] =
-    useState<NotificationSettings>({
-      incidents: true,
-      payments: true,
-      reservations: true,
-      visitors: false,
-      assemblies: true,
-    });
+    useState<NotificationSettings>(defaultNotifications);
 
-  const [display, setDisplay] = useState<DisplaySettings>({
-    density: "comfortable",
-    recordsPerPage: "10",
-    summaryCards: true,
-    secondaryInformation: true,
-    theme: "light",
-  });
+  const [display, setDisplay] =
+    useState<DisplaySettings>(defaultDisplay);
 
   const [savedSection, setSavedSection] = useState<string | null>(null);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
 
-  function handleSave(section: string) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [sectionError, setSectionError] = useState<string | null>(null);
+
+  const [loadedFromDatabase, setLoadedFromDatabase] = useState(false);
+
+  // Cargar información real de PostgreSQL.
+  const cargarConfiguracion = useCallback(async (signal?: AbortSignal) => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await fetch(`${API_URL}/api/configuracion`, {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        signal,
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || "No se pudo cargar la configuración."
+        );
+      }
+
+      const config = data as ConfiguracionAPI;
+
+      if (!signal?.aborted) {
+        setResidential({
+          name: config.nombre_condominio ?? "",
+          address: config.direccion ?? "",
+          phone: config.telefono ?? "",
+          email: config.correo_contacto ?? "",
+        });
+
+        setFinancial({
+          monthlyFee: String(config.cuota_mensual ?? 0),
+          paymentDay: String(config.dia_limite_pago ?? 10),
+          lateFee: String(config.recargo_mora ?? 0),
+        });
+
+        setLoadedFromDatabase(true);
+      }
+    } catch (err) {
+      if (signal?.aborted) return;
+
+      setLoadedFromDatabase(false);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ocurrió un error al cargar la configuración."
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    cargarConfiguracion(controller.signal);
+
+    // Recuperar preferencias almacenadas en el navegador.
+    try {
+      const savedNotifications = localStorage.getItem(
+        "nexoria_admin_notifications"
+      );
+
+      const savedDisplay = localStorage.getItem(
+        "nexoria_admin_display"
+      );
+
+      if (savedNotifications) {
+        const parsed = JSON.parse(savedNotifications);
+
+        setNotifications({
+          ...defaultNotifications,
+          ...parsed,
+        });
+      }
+
+      if (savedDisplay) {
+        const parsed = JSON.parse(savedDisplay);
+
+        setDisplay({
+          ...defaultDisplay,
+          ...parsed,
+          theme: "light",
+        });
+      }
+    } catch (err) {
+      console.error("Error al cargar preferencias locales:", err);
+    }
+
+    return () => controller.abort();
+  }, [cargarConfiguracion]);
+
+  function mostrarGuardado(section: string) {
     setSavedSection(section);
 
     window.setTimeout(() => {
@@ -68,6 +211,163 @@ export default function ConfigurationPage() {
         current === section ? null : current
       );
     }, 2500);
+  }
+
+  // Guardar información general y financiera.
+  // El endpoint PUT actualiza ambas secciones juntas.
+  async function guardarConfiguracion(section: "residential" | "financial") {
+    if (savingSection || !loadedFromDatabase) return;
+
+    setSectionError(null);
+    setError("");
+    setSavedSection(null);
+
+    const nombre = residential.name.trim();
+    const direccion = residential.address.trim();
+    const correo = residential.email.trim();
+
+    if (!nombre || !direccion) {
+      setSectionError(section);
+      setError("El nombre y la dirección del residencial son obligatorios.");
+      return;
+    }
+
+    if (residential.phone.trim().length > 20) {
+      setSectionError(section);
+      setError("El teléfono no puede superar los 20 caracteres.");
+      return;
+    }
+
+    if (correo.length > 150) {
+      setSectionError(section);
+      setError("El correo de contacto es demasiado largo.");
+      return;
+    }
+
+    if (correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+      setSectionError(section);
+      setError("Ingresa un correo de contacto válido.");
+      return;
+    }
+
+    const cuota = Number(financial.monthlyFee);
+    const dia = Number(financial.paymentDay);
+    const mora = Number(financial.lateFee);
+
+    if (
+      !financial.monthlyFee.trim() ||
+      !financial.lateFee.trim() ||
+      !Number.isFinite(cuota) ||
+      !Number.isFinite(mora) ||
+      cuota < 0 ||
+      mora < 0 ||
+      cuota > 99999999.99 ||
+      mora > 99999999.99
+    ) {
+      setSectionError(section);
+      setError("La cuota mensual y el recargo deben ser montos válidos.");
+      return;
+    }
+
+    if (
+      !financial.paymentDay.trim() ||
+      !Number.isInteger(dia) ||
+      dia < 1 ||
+      dia > 31
+    ) {
+      setSectionError(section);
+      setError("El día límite de pago debe estar entre 1 y 31.");
+      return;
+    }
+
+    try {
+      setSavingSection(section);
+
+      const response = await fetch(`${API_URL}/api/configuracion`, {
+        method: "PUT",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          nombre_condominio: nombre,
+          direccion,
+          telefono: residential.phone.trim(),
+          correo_contacto: correo,
+          cuota_mensual: cuota,
+          dia_limite_pago: dia,
+          recargo_mora: mora,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || "No se pudo guardar la configuración."
+        );
+      }
+
+      mostrarGuardado(section);
+    } catch (err) {
+      setSectionError(section);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Ocurrió un error al guardar la configuración."
+      );
+    } finally {
+      setSavingSection(null);
+    }
+  }
+
+  // Guardar preferencias locales de notificación.
+  function guardarNotificaciones() {
+    setError("");
+    setSectionError(null);
+
+    try {
+      localStorage.setItem(
+        "nexoria_admin_notifications",
+        JSON.stringify(notifications)
+      );
+
+      mostrarGuardado("notifications");
+    } catch {
+      setSectionError("notifications");
+      setError("No se pudieron guardar las preferencias en este navegador.");
+    }
+  }
+
+  // Guardar preferencias locales de apariencia.
+  function guardarApariencia() {
+    setError("");
+    setSectionError(null);
+
+    try {
+      localStorage.setItem(
+        "nexoria_admin_display",
+        JSON.stringify(display)
+      );
+
+      mostrarGuardado("display");
+    } catch {
+      setSectionError("display");
+      setError("No se pudieron guardar las preferencias en este navegador.");
+    }
+  }
+
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-slate-50 p-6">
+        <div className="mx-auto max-w-7xl">
+          <p className="text-sm text-slate-500">
+            Cargando configuración...
+          </p>
+        </div>
+      </main>
+    );
   }
 
   return (
@@ -83,6 +383,25 @@ export default function ConfigurationPage() {
             Administra la información y preferencias generales del residencial.
           </p>
         </div>
+
+        {error && !sectionError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          >
+            {error}
+
+            {!loadedFromDatabase && (
+              <button
+                type="button"
+                onClick={() => cargarConfiguracion()}
+                className="ml-3 font-semibold underline"
+              >
+                Reintentar
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Información del residencial */}
         <ConfigurationSection
@@ -102,6 +421,7 @@ export default function ConfigurationPage() {
                   })
                 }
                 className={inputClasses}
+                maxLength={150}
               />
             </FormField>
 
@@ -116,6 +436,7 @@ export default function ConfigurationPage() {
                   })
                 }
                 className={inputClasses}
+                maxLength={20}
               />
             </FormField>
 
@@ -144,14 +465,21 @@ export default function ConfigurationPage() {
                   })
                 }
                 className={inputClasses}
+                maxLength={150}
               />
             </FormField>
           </div>
 
           <SectionActions
             saved={savedSection === "residential"}
-            onSave={() => handleSave("residential")}
+            saving={savingSection === "residential"}
+            disabled={!!savingSection || !loadedFromDatabase}
+            onSave={() => guardarConfiguracion("residential")}
           />
+
+          {sectionError === "residential" && (
+            <ErrorMessage message={error} />
+          )}
         </ConfigurationSection>
 
         {/* Configuración financiera */}
@@ -173,6 +501,7 @@ export default function ConfigurationPage() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={financial.monthlyFee}
                   onChange={(e) =>
                     setFinancial({
@@ -193,6 +522,7 @@ export default function ConfigurationPage() {
                 type="number"
                 min="1"
                 max="31"
+                step="1"
                 value={financial.paymentDay}
                 onChange={(e) =>
                   setFinancial({
@@ -216,6 +546,7 @@ export default function ConfigurationPage() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={financial.lateFee}
                   onChange={(e) =>
                     setFinancial({
@@ -231,8 +562,14 @@ export default function ConfigurationPage() {
 
           <SectionActions
             saved={savedSection === "financial"}
-            onSave={() => handleSave("financial")}
+            saving={savingSection === "financial"}
+            disabled={!!savingSection || !loadedFromDatabase}
+            onSave={() => guardarConfiguracion("financial")}
           />
+
+          {sectionError === "financial" && (
+            <ErrorMessage message={error} />
+          )}
         </ConfigurationSection>
 
         {/* Notificaciones */}
@@ -303,10 +640,21 @@ export default function ConfigurationPage() {
             />
           </div>
 
+          <p className="mt-5 text-xs text-slate-500">
+            Estas preferencias se guardan en este navegador. Su
+            integración con el sistema de notificaciones está pendiente.
+          </p>
+
           <SectionActions
             saved={savedSection === "notifications"}
-            onSave={() => handleSave("notifications")}
+            saving={false}
+            disabled={false}
+            onSave={guardarNotificaciones}
           />
+
+          {sectionError === "notifications" && (
+            <ErrorMessage message={error} />
+          )}
         </ConfigurationSection>
 
         {/* Apariencia */}
@@ -439,10 +787,21 @@ export default function ConfigurationPage() {
             </div>
           </div>
 
+          <p className="mt-5 text-xs text-slate-500">
+            Estas preferencias se guardan en este navegador. Su
+            aplicación al resto de las pantallas está pendiente.
+          </p>
+
           <SectionActions
             saved={savedSection === "display"}
-            onSave={() => handleSave("display")}
+            saving={false}
+            disabled={false}
+            onSave={guardarApariencia}
           />
+
+          {sectionError === "display" && (
+            <ErrorMessage message={error} />
+          )}
         </ConfigurationSection>
 
         {/* Configuración general */}
@@ -556,6 +915,7 @@ function SettingToggle({
       <button
         type="button"
         role="switch"
+        aria-label={title}
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-11 shrink-0 rounded-full transition ${
@@ -599,15 +959,22 @@ function ChoiceButton({
 
 function SectionActions({
   saved,
+  saving,
+  disabled,
   onSave,
 }: {
   saved: boolean;
+  saving: boolean;
+  disabled: boolean;
   onSave: () => void;
 }) {
   return (
     <div className="mt-6 flex items-center justify-end gap-3 border-t border-slate-100 pt-5">
       {saved && (
-        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600">
+        <span
+          role="status"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600"
+        >
           <Check size={17} />
           Cambios guardados
         </span>
@@ -616,12 +983,24 @@ function SectionActions({
       <button
         type="button"
         onClick={onSave}
-        className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800"
+        disabled={disabled}
+        className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Save size={17} />
-        Guardar cambios
+        {saving ? "Guardando..." : "Guardar cambios"}
       </button>
     </div>
+  );
+}
+
+function ErrorMessage({ message }: { message: string }) {
+  return (
+    <p
+      role="alert"
+      className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+    >
+      {message}
+    </p>
   );
 }
 

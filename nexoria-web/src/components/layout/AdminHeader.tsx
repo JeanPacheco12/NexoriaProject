@@ -1,8 +1,9 @@
+
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
   CalendarDays,
@@ -15,60 +16,191 @@ import {
   Wrench,
 } from "lucide-react";
 
-const initialNotifications = [
-  {
-    id: 1,
-    title: "Nueva incidencia",
-    description: "Se reportó una fuga de agua en la propiedad A-01.",
-    time: "Hace 10 min",
-    type: "incident",
-    read: false,
-  },
-  {
-    id: 2,
-    title: "Pago registrado",
-    description: "Se registró un pago de Q500.00 de la propiedad B-05.",
-    time: "Hace 35 min",
-    type: "payment",
-    read: false,
-  },
-  {
-    id: 3,
-    title: "Nueva reservación",
-    description: "Se reservó el Salón social para el 18 de septiembre.",
-    time: "Hace 1 h",
-    type: "reservation",
-    read: false,
-  },
-  {
-    id: 4,
-    title: "Incidencia resuelta",
-    description: "La incidencia de iluminación del área común fue resuelta.",
-    time: "Ayer",
-    type: "incident",
-    read: true,
-  },
-];
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
+).replace(/\/$/, "");
 
-type Notification = (typeof initialNotifications)[number];
+type AdminProfile = {
+  nombre: string;
+  apellido: string;
+  correo: string;
+};
+
+type ResidentialInfo = {
+  nombre_condominio: string;
+};
+
+type Notification = {
+  id_notificacion: number;
+  tipo: string;
+  titulo: string;
+  descripcion: string;
+  leida: boolean;
+  fecha_creacion: string;
+};
+
+function formatearFechaNotificacion(fecha: string) {
+  const valor = new Date(fecha);
+
+  if (Number.isNaN(valor.getTime())) {
+    return "";
+  }
+
+  return valor.toLocaleString("es-GT", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "America/Guatemala",
+  });
+}
 
 export default function AdminHeader() {
   const router = useRouter();
-  const [notifications, setNotifications] =
-    useState<Notification[]>(initialNotifications);
+  const pathname = usePathname();
 
-  const [notificationsOpen, setNotificationsOpen] =
+  const [admin, setAdmin] = useState<AdminProfile | null>(null);
+  const [residentialName, setResidentialName] = useState("");
+
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(true);
+  const [notificationsError, setNotificationsError] = useState("");
+  const [processingNotification, setProcessingNotification] =
     useState(false);
 
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
   const notificationRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
 
-  const unreadCount = notifications.filter(
-    (notification) => !notification.read
-  ).length;
+  // Consultar administrador y residencial.
+  const cargarDatos = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const [profileResponse, configResponse] = await Promise.all([
+        fetch(`${API_URL}/api/perfil`, {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          signal,
+        }),
+        fetch(`${API_URL}/api/configuracion`, {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          signal,
+        }),
+      ]);
 
+      if (profileResponse.ok) {
+        const profile: AdminProfile = await profileResponse.json();
+
+        if (!signal?.aborted) {
+          setAdmin({
+            nombre: profile.nombre ?? "",
+            apellido: profile.apellido ?? "",
+            correo: profile.correo ?? "",
+          });
+        }
+      } else if (!signal?.aborted) {
+        setAdmin(null);
+      }
+
+      if (configResponse.ok) {
+        const config: ResidentialInfo = await configResponse.json();
+
+        if (!signal?.aborted) {
+          setResidentialName(config.nombre_condominio ?? "");
+        }
+      } else if (!signal?.aborted) {
+        setResidentialName("");
+      }
+    } catch (error) {
+      if (signal?.aborted) return;
+
+      console.error("Error al consultar datos del encabezado:", error);
+    }
+  }, []);
+
+  // Consultar notificaciones reales.
+  const cargarNotificaciones = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        setNotificationsLoading(true);
+        setNotificationsError("");
+
+        const response = await fetch(
+          `${API_URL}/api/notificaciones`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            signal,
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.error || "No se pudieron consultar las notificaciones."
+          );
+        }
+
+        if (!Array.isArray(data)) {
+          throw new Error("Respuesta de notificaciones inválida.");
+        }
+
+        if (!signal?.aborted) {
+          setNotifications(data as Notification[]);
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+
+        setNotificationsError(
+          error instanceof Error
+            ? error.message
+            : "Error al consultar notificaciones."
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setNotificationsLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Cargar información al navegar.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    cargarDatos(controller.signal);
+
+    return () => controller.abort();
+  }, [pathname, cargarDatos]);
+
+  // Cargar notificaciones al montar el encabezado.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    cargarNotificaciones(controller.signal);
+
+    return () => controller.abort();
+  }, [cargarNotificaciones]);
+
+  // Actualizar perfil y residencial al recuperar el foco.
+  useEffect(() => {
+    function handleFocus() {
+      cargarDatos();
+    }
+
+    window.addEventListener("focus", handleFocus);
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [cargarDatos]);
+
+  // Cerrar menús al hacer clic fuera.
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       const target = event.target as Node;
@@ -91,41 +223,133 @@ export default function AdminHeader() {
     document.addEventListener("mousedown", handleClickOutside);
 
     return () => {
-      document.removeEventListener(
-        "mousedown",
-        handleClickOutside
-      );
+      document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
 
-  function markAllAsRead() {
-    setNotifications((current) =>
-      current.map((notification) => ({
-        ...notification,
-        read: true,
-      }))
+  const adminName = admin
+    ? `${admin.nombre} ${admin.apellido}`.trim()
+    : "Administrador";
+
+  const adminEmail = admin?.correo || "";
+
+  const initials = admin
+    ? (
+        `${admin.nombre.trim().charAt(0)}${admin.apellido
+          .trim()
+          .charAt(0)}`.toUpperCase() || "--"
+      )
+    : "--";
+
+  const unreadCount = notifications.filter(
+    (notification) => !notification.leida
+  ).length;
+
+  // Marcar una notificación como leída.
+  async function markAsRead(id: number) {
+    if (processingNotification) return;
+
+    const notification = notifications.find(
+      (item) => item.id_notificacion === id
     );
+
+    if (!notification || notification.leida) return;
+
+    try {
+      setProcessingNotification(true);
+      setNotificationsError("");
+
+      const response = await fetch(
+        `${API_URL}/api/notificaciones/${id}/leida`,
+        {
+          method: "PATCH",
+          credentials: "include",
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || "No se pudo marcar la notificación como leída."
+        );
+      }
+
+      setNotifications((current) =>
+        current.map((item) =>
+          item.id_notificacion === id
+            ? { ...item, leida: true }
+            : item
+        )
+      );
+    } catch (error) {
+      setNotificationsError(
+        error instanceof Error
+          ? error.message
+          : "Error al actualizar la notificación."
+      );
+    } finally {
+      setProcessingNotification(false);
+    }
   }
 
-  function markAsRead(id: number) {
-    setNotifications((current) =>
-      current.map((notification) =>
-        notification.id === id
-          ? {
-              ...notification,
-              read: true,
-            }
-          : notification
-      )
-    );
+  // Marcar todas las notificaciones como leídas.
+  async function markAllAsRead() {
+    if (processingNotification || unreadCount === 0) return;
+
+    try {
+      setProcessingNotification(true);
+      setNotificationsError("");
+
+      const response = await fetch(
+        `${API_URL}/api/notificaciones/leer-todas`,
+        {
+          method: "PATCH",
+          credentials: "include",
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || "No se pudieron actualizar las notificaciones."
+        );
+      }
+
+      setNotifications((current) =>
+        current.map((notification) => ({
+          ...notification,
+          leida: true,
+        }))
+      );
+    } catch (error) {
+      setNotificationsError(
+        error instanceof Error
+          ? error.message
+          : "Error al actualizar las notificaciones."
+      );
+    } finally {
+      setProcessingNotification(false);
+    }
   }
 
   function handleNotificationsToggle() {
-    setNotificationsOpen((current) => !current);
+    const abrir = !notificationsOpen;
+
+    setNotificationsOpen(abrir);
     setProfileOpen(false);
+
+    if (abrir) {
+      cargarNotificaciones();
+    }
   }
 
   function handleProfileToggle() {
+    if (!profileOpen) {
+      cargarDatos();
+    }
+
     setProfileOpen((current) => !current);
     setNotificationsOpen(false);
   }
@@ -143,7 +367,7 @@ export default function AdminHeader() {
         </p>
 
         <h1 className="text-xl font-semibold text-slate-900">
-          Residencial Los Pinos
+          {residentialName || "NEXORIA"}
         </h1>
       </div>
 
@@ -153,6 +377,7 @@ export default function AdminHeader() {
           <button
             type="button"
             aria-label="Notificaciones"
+            aria-expanded={notificationsOpen}
             onClick={handleNotificationsToggle}
             className="relative rounded-xl p-2 text-slate-600 transition hover:bg-slate-100"
           >
@@ -160,13 +385,13 @@ export default function AdminHeader() {
 
             {unreadCount > 0 && (
               <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold leading-none text-white">
-                {unreadCount}
+                {unreadCount > 99 ? "99+" : unreadCount}
               </span>
             )}
           </button>
 
           {notificationsOpen && (
-            <div className="absolute right-0 top-12 z-50 w-[380px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="absolute right-0 top-12 z-50 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
               {/* Encabezado */}
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
                 <div>
@@ -184,17 +409,33 @@ export default function AdminHeader() {
                 {unreadCount > 0 && (
                   <button
                     type="button"
+                    disabled={processingNotification}
                     onClick={markAllAsRead}
-                    className="text-xs font-medium text-blue-600 transition hover:text-blue-700"
+                    className="text-xs font-medium text-blue-600 transition hover:text-blue-700 disabled:opacity-50"
                   >
                     Marcar todas como leídas
                   </button>
                 )}
               </div>
 
+              {notificationsError && (
+                <div
+                  role="alert"
+                  className="mx-4 mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600"
+                >
+                  {notificationsError}
+                </div>
+              )}
+
               {/* Lista */}
               <div className="max-h-[420px] overflow-y-auto">
-                {notifications.length === 0 ? (
+                {notificationsLoading ? (
+                  <div className="px-6 py-10 text-center">
+                    <p className="text-sm text-slate-500">
+                      Cargando notificaciones...
+                    </p>
+                  </div>
+                ) : notifications.length === 0 ? (
                   <div className="px-6 py-10 text-center">
                     <Bell
                       size={30}
@@ -212,44 +453,49 @@ export default function AdminHeader() {
                 ) : (
                   notifications.map((notification) => (
                     <button
-                      key={notification.id}
+                      key={notification.id_notificacion}
                       type="button"
-                      onClick={() =>
-                        markAsRead(notification.id)
+                      disabled={
+                        processingNotification || notification.leida
                       }
-                      className={`flex w-full gap-3 border-b border-slate-100 px-5 py-4 text-left transition last:border-b-0 hover:bg-slate-50 ${
-                        !notification.read
+                      onClick={() =>
+                        markAsRead(notification.id_notificacion)
+                      }
+                      className={`flex w-full gap-3 border-b border-slate-100 px-5 py-4 text-left transition last:border-b-0 hover:bg-slate-50 disabled:cursor-default ${
+                        !notification.leida
                           ? "bg-blue-50/40"
                           : "bg-white"
                       }`}
                     >
                       <NotificationIcon
-                        type={notification.type}
+                        type={notification.tipo}
                       />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-3">
                           <p
                             className={`text-sm ${
-                              notification.read
+                              notification.leida
                                 ? "font-medium text-slate-700"
                                 : "font-semibold text-slate-900"
                             }`}
                           >
-                            {notification.title}
+                            {notification.titulo}
                           </p>
 
-                          {!notification.read && (
+                          {!notification.leida && (
                             <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-blue-600" />
                           )}
                         </div>
 
                         <p className="mt-1 text-xs leading-5 text-slate-500">
-                          {notification.description}
+                          {notification.descripcion}
                         </p>
 
                         <p className="mt-2 text-xs text-slate-400">
-                          {notification.time}
+                          {formatearFechaNotificacion(
+                            notification.fecha_creacion
+                          )}
                         </p>
                       </div>
                     </button>
@@ -278,16 +524,16 @@ export default function AdminHeader() {
             className="flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-slate-100"
           >
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-sm font-semibold text-blue-700">
-              AG
+              {initials}
             </div>
 
             <div className="hidden text-left sm:block">
               <p className="text-sm font-medium text-slate-900">
-                Administrador
+                {adminName}
               </p>
 
               <p className="text-xs text-slate-500">
-                admin@nexoria.com
+                {adminEmail}
               </p>
             </div>
 
@@ -305,16 +551,16 @@ export default function AdminHeader() {
               <div className="border-b border-slate-100 px-4 py-4">
                 <div className="flex items-center gap-3">
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-semibold text-blue-700">
-                    AG
+                    {initials}
                   </div>
 
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-900">
-                      Administrador
+                      {adminName}
                     </p>
 
                     <p className="mt-0.5 truncate text-xs text-slate-500">
-                      admin@nexoria.com
+                      {adminEmail}
                     </p>
                   </div>
                 </div>
@@ -331,7 +577,6 @@ export default function AdminHeader() {
                     size={18}
                     className="text-slate-500"
                   />
-
                   Mi perfil
                 </Link>
 
@@ -344,7 +589,6 @@ export default function AdminHeader() {
                     size={18}
                     className="text-slate-500"
                   />
-
                   Configuración
                 </Link>
               </div>
@@ -357,7 +601,6 @@ export default function AdminHeader() {
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-red-600 transition hover:bg-red-50"
                 >
                   <LogOut size={18} />
-
                   Cerrar sesión
                 </button>
               </div>
@@ -369,27 +612,23 @@ export default function AdminHeader() {
   );
 }
 
-function NotificationIcon({
-  type,
-}: {
-  type: string;
-}) {
+function NotificationIcon({ type }: { type: string }) {
   switch (type) {
-    case "payment":
+    case "PAGO":
       return (
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
           <CircleDollarSign size={18} />
         </div>
       );
 
-    case "reservation":
+    case "RESERVACION":
       return (
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
           <CalendarDays size={18} />
         </div>
       );
 
-    case "incident":
+    case "INCIDENCIA":
       return (
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
           <Wrench size={18} />
