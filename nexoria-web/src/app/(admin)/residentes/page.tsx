@@ -1,3 +1,4 @@
+
 "use client";
 
 import {
@@ -14,83 +15,146 @@ import {
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
-// Arreglo estático
-/*
-const residents = [
-  {
-    id: 1,
-    name: "Carlos López",
-    property: "Casa A-12",
-    type: "Propietario",
-    phone: "5555-1234",
-    vehicles: 2,
-    status: "Activo",
-  },
-  {
-    id: 2,
-    name: "Ana Morales",
-    property: "Casa B-08",
-    type: "Inquilino",
-    phone: "5555-5678",
-    vehicles: 1,
-    status: "Activo",
-  },
-  {
-    id: 3,
-    name: "José Ramírez",
-    property: "Casa C-04",
-    type: "Propietario",
-    phone: "5555-9012",
-    vehicles: 0,
-    status: "Inactivo",
-  },
-];
-*/
+interface ResidenteBD {
+  id_usuario: number;
+  nombre: string;
+  apellido: string;
+  telefono: string | null;
+  tipo_residente: string;
+  total_vehiculos: number;
+  estado: string;
+  propiedad: string;
+}
+
+interface Residente {
+  id: number;
+  name: string;
+  property: string;
+  type: string;
+  phone: string;
+  vehicles: number;
+  status: string;
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
 export default function ResidentsPage() {
-  const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const [residentToDeactivate, setResidentToDeactivate] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<number | null>(null);
+  const [residentToDeactivate, setResidentToDeactivate] = useState<Residente | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-
-  // 1. NUEVO: Estado para guardar la lista que viene de PostgreSQL
-  const [residentesBD, setResidentesBD] = useState<any[]>([]);
+  const [residentesBD, setResidentesBD] = useState<Residente[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [filtroTipo, setFiltroTipo] = useState("Todos");
   const [filtroEstado, setFiltroEstado] = useState("Todos");
+  const [cargando, setCargando] = useState(true);
+  const [procesando, setProcesando] = useState(false);
+  const [error, setError] = useState("");
 
-  // 2. NUEVO: Fetch al backend cuando la pantalla cargue
+  // Obtener residentes y propiedades asociadas desde PostgreSQL
   useEffect(() => {
+    const controller = new AbortController();
+
     const cargarResidentes = async () => {
       try {
-        const respuesta = await fetch(
-          'https://nexoria-backend-670955609593.europe-west1.run.app/api/residentes'
-        );
-        const datos = await respuesta.json();
-        
-        // Mapeamos los datos de la BD para que encajen con las columnas del frontend
-        const datosFormateados = datos.map((res: any) => ({
+        setCargando(true);
+        setError("");
+
+        const respuesta = await fetch(`${API_URL}/api/residentes`, {
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal
+        });
+
+        if (!respuesta.ok) {
+          if (respuesta.status === 401) {
+            throw new Error("Tu sesión no está activa. Inicia sesión nuevamente.");
+          }
+          if (respuesta.status === 403) {
+            throw new Error("No tienes permisos para consultar residentes.");
+          }
+          throw new Error("No se pudieron consultar los residentes.");
+        }
+
+        const datos: ResidenteBD[] = await respuesta.json();
+
+        if (!Array.isArray(datos)) {
+          throw new Error("El servidor devolvió una respuesta inválida.");
+        }
+
+        const datosFormateados: Residente[] = datos.map((res) => ({
           id: res.id_usuario,
           name: `${res.nombre} ${res.apellido}`,
-          property: "Por asignar",
-          type: res.tipo_residente === "PROPIETARIO" ? "Propietario" : "Inquilino",
-          phone: res.telefono || "Sin Registrar",
+          property: res.propiedad || "Por asignar",
+          type: res.tipo_residente === "PROPIETARIO"
+            ? "Propietario"
+            : res.tipo_residente === "INQUILINO"
+              ? "Inquilino"
+              : res.tipo_residente || "Sin definir",
+          phone: res.telefono || "Sin registrar",
           vehicles: Number(res.total_vehiculos ?? 0),
-          status:
-            res.estado === "ACTIVO"
-              ? "Activo"
-              : res.estado === "INACTIVO"
-                ? "Inactivo"
-                : "Sin definir",
+          status: res.estado === "ACTIVO"
+            ? "Activo"
+            : res.estado === "INACTIVO"
+              ? "Inactivo"
+              : "Sin definir",
         }));
 
-        setResidentesBD(datosFormateados);
-      } catch (error) {
-        console.error("Error conectando al backend:", error);
+        if (!controller.signal.aborted) {
+          setResidentesBD(datosFormateados);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error("Error conectando al backend:", err);
+        setError(err instanceof Error ? err.message : "Error de conexión con el servidor.");
+      } finally {
+        if (!controller.signal.aborted) setCargando(false);
       }
     };
 
     cargarResidentes();
+    return () => controller.abort();
   }, []);
+
+  // Desactivar residente en PostgreSQL
+  const desactivarResidente = async () => {
+    if (!residentToDeactivate || procesando) return;
+    setProcesando(true);
+    setError("");
+
+    try {
+      const respuesta = await fetch(
+        `${API_URL}/api/residentes/${residentToDeactivate.id}/estado`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          credentials: "include",
+          body: JSON.stringify({ estado: "INACTIVO" })
+        }
+      );
+
+      if (!respuesta.ok) {
+        const datos = await respuesta.json().catch(() => null);
+        throw new Error(datos?.error || "No se pudo desactivar al residente.");
+      }
+
+      setResidentesBD((anteriores) =>
+        anteriores.map((residente) =>
+          residente.id === residentToDeactivate.id
+            ? { ...residente, status: "Inactivo" }
+            : residente
+        )
+      );
+      setResidentToDeactivate(null);
+    } catch (err) {
+      console.error("Error al desactivar residente:", err);
+      setError(err instanceof Error ? err.message : "Error al actualizar residente.");
+      setResidentToDeactivate(null);
+    } finally {
+      setProcesando(false);
+    }
+  };
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -103,44 +167,37 @@ export default function ResidentsPage() {
     }
 
     document.addEventListener("mousedown", handleClickOutside);
-
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
 
   const totalResidentes = residentesBD.length;
-
   const totalPropietarios = residentesBD.filter(
     (residente) => residente.type === "Propietario"
   ).length;
-
   const totalInquilinos = residentesBD.filter(
     (residente) => residente.type === "Inquilino"
   ).length;
-
   const totalActivos = residentesBD.filter(
     (residente) => residente.status === "Activo"
   ).length;
 
   const residentesFiltrados = residentesBD.filter((residente) => {
     const texto = busqueda.toLowerCase().trim();
-
     const coincideBusqueda =
       residente.name.toLowerCase().includes(texto) ||
       residente.property.toLowerCase().includes(texto) ||
       residente.phone.toLowerCase().includes(texto);
-
     const coincideTipo =
       filtroTipo === "Todos" || residente.type === filtroTipo;
-
     const coincideEstado =
       filtroEstado === "Todos" || residente.status === filtroEstado;
 
     return coincideBusqueda && coincideTipo && coincideEstado;
   });
+
   return (
-    
     <main className="min-h-screen bg-slate-50 p-8">
       <div className="mx-auto max-w-7xl">
         <div className="mb-8 flex items-start justify-between">
@@ -148,12 +205,10 @@ export default function ResidentsPage() {
             <h1 className="text-2xl font-semibold text-slate-900">
               Residentes
             </h1>
-
             <p className="mt-1 text-sm text-slate-500">
               Administra los residentes registrados en el residencial.
             </p>
           </div>
-
           <Link
             href="/residentes/nuevo"
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium !text-white no-underline transition hover:bg-blue-700 hover:!text-white"
@@ -163,26 +218,22 @@ export default function ResidentsPage() {
           </Link>
         </div>
 
-        
         <section className="mb-8 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             title="Total residentes"
             value={String(totalResidentes)}
             icon={<Users size={20} />}
           />
-
           <SummaryCard
             title="Propietarios"
             value={String(totalPropietarios)}
             icon={<Home size={20} />}
           />
-
           <SummaryCard
             title="Inquilinos"
             value={String(totalInquilinos)}
             icon={<UserCheck size={20} />}
           />
-
           <SummaryCard
             title="Residentes activos"
             value={String(totalActivos)}
@@ -190,6 +241,11 @@ export default function ResidentsPage() {
           />
         </section>
 
+        {error && (
+          <div className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
 
         <section className="rounded-2xl border border-slate-200 bg-white">
           <div className="flex flex-col gap-4 border-b border-slate-200 p-6 lg:flex-row lg:items-center lg:justify-between">
@@ -198,17 +254,16 @@ export default function ResidentsPage() {
                 size={18}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
               />
-                <input
-                  type="text"
-                  placeholder="Buscar por nombre, propiedad o teléfono..."
-                  value={busqueda}
-                  onChange={(e) => setBusqueda(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
+              <input
+                type="text"
+                placeholder="Buscar por nombre, propiedad o teléfono..."
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              />
             </div>
 
             <div className="flex gap-3">
-              
               <select
                 value={filtroTipo}
                 onChange={(e) => setFiltroTipo(e.target.value)}
@@ -228,7 +283,6 @@ export default function ResidentsPage() {
                 <option value="Activo">Activo</option>
                 <option value="Inactivo">Inactivo</option>
               </select>
-
             </div>
           </div>
 
@@ -247,122 +301,139 @@ export default function ResidentsPage() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {residentesFiltrados.map((resident, index) => (
-                  <tr
-                    key={resident.id}
-                    className="transition hover:bg-slate-50"
-                  >
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 font-medium text-blue-700">
-                          {resident.name
-                            .split(" ")
-                            .map((word: string) => word[0])
-                            .slice(0, 2)
-                            .join("")}
-                        </div>
-
-                        <div>
-                          <p className="text-sm font-medium text-slate-900">
-                            {resident.name}
-                          </p>
-                        </div>
-                      </div>
-                    </td>
-
-                    <td className="px-6 py-4 text-sm text-slate-600">
-                      {resident.property}
-                    </td>
-
-                    <td className="px-6 py-4 text-sm text-slate-600">
-                      {resident.type}
-                    </td>
-
-                    <td className="px-6 py-4 text-sm text-slate-600">
-                      {resident.phone}
-                    </td>
-
-                    <td className="px-6 py-4 text-sm text-slate-600">
-                      {resident.vehicles}
-                    </td>
-
-                    <td className="px-6 py-4">
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-medium ${
-                          resident.status === "Activo"
-                            ? "bg-green-50 text-green-700"
-                            : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {resident.status}
-                      </span>
-                    </td>
-
-                    <td className="relative px-6 py-4 text-right">
-                      <div
-                        ref={openMenu === resident.name ? menuRef : null}
-                        className="relative inline-block"
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOpenMenu(
-                              openMenu === resident.name ? null : resident.name
-                            )
-                          }
-                          className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                        >
-                          <MoreHorizontal size={18} />
-                        </button>
-
-                        {openMenu === resident.name && (
-                          <div
-                            className={`absolute right-0 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-left shadow-lg ${
-                              index >= residentesFiltrados.length - 2
-                                ? "bottom-11"
-                                : "top-11"
-                            }`}
-                          >
-                            <Link
-                              href={`/residentes/${resident.id}`}
-                              className="flex w-full items-center gap-3 px-4 py-2.5 text-sm !text-slate-600 no-underline transition hover:bg-slate-50 hover:!text-slate-900"
-                            >
-                              <Eye size={16} />
-                              Ver detalle
-                            </Link>
-
-                            <Link
-                              href={`/residentes/${resident.id}/editar`}
-                              className="flex w-full items-center gap-3 px-4 py-2.5 text-sm !text-slate-600 no-underline transition hover:bg-slate-50 hover:!text-slate-900"
-                            >
-                              <Pencil size={16} />
-                              Editar
-                            </Link>
-
-                            <div className="my-1 border-t border-slate-100" />
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResidentToDeactivate(resident.name);
-                                setOpenMenu(null);
-                              }}
-                              className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-red-600 transition hover:bg-red-50"
-                            >
-                              <UserX size={16} />
-                              Desactivar
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                {cargando ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-8 text-center text-sm text-slate-500">
+                      Cargando residentes...
                     </td>
                   </tr>
-                ))}
+                ) : residentesFiltrados.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-8 text-center text-sm text-slate-500">
+                      {error ? "No se pudieron cargar los residentes." : "No se encontraron residentes."}
+                    </td>
+                  </tr>
+                ) : (
+                  residentesFiltrados.map((resident, index) => (
+                    <tr
+                      key={resident.id}
+                      className="transition hover:bg-slate-50"
+                    >
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 font-medium text-blue-700">
+                            {resident.name
+                              .split(" ")
+                              .filter(Boolean)
+                              .map((word) => word[0])
+                              .slice(0, 2)
+                              .join("")}
+                          </div>
+                          <div>
+                            <p className="text-sm font-medium text-slate-900">
+                              {resident.name}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="px-6 py-4 text-sm text-slate-600">
+                        {resident.property}
+                      </td>
+
+                      <td className="px-6 py-4 text-sm text-slate-600">
+                        {resident.type}
+                      </td>
+
+                      <td className="px-6 py-4 text-sm text-slate-600">
+                        {resident.phone}
+                      </td>
+
+                      <td className="px-6 py-4 text-sm text-slate-600">
+                        {resident.vehicles}
+                      </td>
+
+                      <td className="px-6 py-4">
+                        <span
+                          className={`rounded-full px-3 py-1 text-xs font-medium ${
+                            resident.status === "Activo"
+                              ? "bg-green-50 text-green-700"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {resident.status}
+                        </span>
+                      </td>
+
+                      <td className="relative px-6 py-4 text-right">
+                        <div
+                          ref={openMenu === resident.id ? menuRef : null}
+                          className="relative inline-block"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenMenu(
+                                openMenu === resident.id ? null : resident.id
+                              )
+                            }
+                            className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <MoreHorizontal size={18} />
+                          </button>
+
+                          {openMenu === resident.id && (
+                            <div
+                              className={`absolute right-0 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-left shadow-lg ${
+                                index >= residentesFiltrados.length - 2
+                                  ? "bottom-11"
+                                  : "top-11"
+                              }`}
+                            >
+                              <Link
+                                href={`/residentes/${resident.id}`}
+                                className="flex w-full items-center gap-3 px-4 py-2.5 text-sm !text-slate-600 no-underline transition hover:bg-slate-50 hover:!text-slate-900"
+                              >
+                                <Eye size={16} />
+                                Ver detalle
+                              </Link>
+
+                              <Link
+                                href={`/residentes/${resident.id}/editar`}
+                                className="flex w-full items-center gap-3 px-4 py-2.5 text-sm !text-slate-600 no-underline transition hover:bg-slate-50 hover:!text-slate-900"
+                              >
+                                <Pencil size={16} />
+                                Editar
+                              </Link>
+
+                              <div className="my-1 border-t border-slate-100" />
+
+                              {resident.status === "Activo" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResidentToDeactivate(resident);
+                                    setOpenMenu(null);
+                                  }}
+                                  className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-red-600 transition hover:bg-red-50"
+                                >
+                                  <UserX size={16} />
+                                  Desactivar
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </section>
       </div>
+
       {residentToDeactivate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
@@ -377,7 +448,7 @@ export default function ResidentsPage() {
             <p className="mt-2 text-sm leading-6 text-slate-500">
               ¿Estás seguro de que deseas desactivar a{" "}
               <span className="font-medium text-slate-700">
-                {residentToDeactivate}
+                {residentToDeactivate.name}
               </span>
               ? El residente dejará de aparecer como activo en el sistema.
             </p>
@@ -386,6 +457,7 @@ export default function ResidentsPage() {
               <button
                 type="button"
                 onClick={() => setResidentToDeactivate(null)}
+                disabled={procesando}
                 className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
               >
                 Cancelar
@@ -393,10 +465,11 @@ export default function ResidentsPage() {
 
               <button
                 type="button"
-                onClick={() => setResidentToDeactivate(null)}
-                className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-red-700"
+                onClick={desactivarResidente}
+                disabled={procesando}
+                className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
               >
-                Desactivar residente
+                {procesando ? "Desactivando..." : "Desactivar residente"}
               </button>
             </div>
           </div>
@@ -419,14 +492,11 @@ function SummaryCard({
     <div className="rounded-2xl border border-slate-200 bg-white p-5">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-slate-500">{title}</p>
-
         <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
           {icon}
         </div>
       </div>
-
       <p className="mt-4 text-2xl font-semibold text-slate-900">{value}</p>
     </div>
   );
 }
-

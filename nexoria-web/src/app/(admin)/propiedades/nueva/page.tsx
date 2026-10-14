@@ -1,7 +1,9 @@
+
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Building2,
@@ -9,13 +11,17 @@ import {
   Save,
 } from "lucide-react";
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+
 export default function NewPropertyPage() {
+  const router = useRouter();
   const [form, setForm] = useState({
     code: "",
     type: "Casa",
-    status: "Disponible",
-    owner: "",
+    torre_bloque: "",
   });
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
 
   function handleChange(
     event:
@@ -23,17 +29,47 @@ export default function NewPropertyPage() {
       | React.ChangeEvent<HTMLSelectElement>
   ) {
     const { name, value } = event.target;
-
     setForm((current) => ({
       ...current,
       [name]: value,
     }));
+    setError("");
   }
 
-  function handleSubmit(event: React.FormEvent) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
-    alert(`Propiedad ${form.code} registrada`);
+    if (guardando) return;
+    setError("");
+    if (!form.code.trim()) {
+      setError("El código o número de la propiedad es obligatorio.");
+      return;
+    }
+    setGuardando(true);
+    try {
+      const respuesta = await fetch(`${API_URL}/api/propiedades`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          numero_identificador: form.code.trim(),
+          tipo_propiedad: form.type === "Casa" ? "CASA" : "APARTAMENTO",
+          torre_bloque: form.torre_bloque.trim() || null
+        })
+      });
+      const datos = await respuesta.json().catch(() => null);
+      if (!respuesta.ok) {
+        throw new Error(datos?.error || "No se pudo registrar la propiedad.");
+      }
+      router.push("/propiedades");
+      router.refresh();
+    } catch (err) {
+      console.error("Error al registrar propiedad:", err);
+      setError(err instanceof Error ? err.message : "Error de conexión con el servidor.");
+    } finally {
+      setGuardando(false);
+    }
   }
 
   return (
@@ -46,27 +82,28 @@ export default function NewPropertyPage() {
           >
             <ArrowLeft size={18} />
           </Link>
-
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">
               Nueva propiedad
             </h1>
-
             <p className="mt-1 text-sm text-slate-500">
               Registra una nueva unidad dentro del residencial.
             </p>
           </div>
         </div>
 
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
         <form
           onSubmit={handleSubmit}
           className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
         >
           <div className="grid gap-5 md:grid-cols-2">
-            <FormField
-              label="Código o número"
-              icon={<Home size={18} />}
-            >
+            <FormField label="Código o número" icon={<Home size={18} />}>
               <input
                 name="code"
                 value={form.code}
@@ -77,10 +114,7 @@ export default function NewPropertyPage() {
               />
             </FormField>
 
-            <FormField
-              label="Tipo de propiedad"
-              icon={<Building2 size={18} />}
-            >
+            <FormField label="Tipo de propiedad" icon={<Building2 size={18} />}>
               <select
                 name="type"
                 value={form.type}
@@ -93,29 +127,14 @@ export default function NewPropertyPage() {
             </FormField>
 
             <FormField
-              label="Estado"
-              icon={<Home size={18} />}
-            >
-              <select
-                name="status"
-                value={form.status}
-                onChange={handleChange}
-                className="w-full rounded-xl border border-slate-200 bg-white py-3 pr-4 text-sm text-slate-900 outline-none transition focus:border-slate-400"
-              >
-                <option value="Disponible">Disponible</option>
-                <option value="Ocupada">Ocupada</option>
-              </select>
-            </FormField>
-
-            <FormField
-              label="Propietario"
-              icon={<Home size={18} />}
+              label={form.type === "Casa" ? "Sector o bloque (opcional)" : "Torre o bloque (opcional)"}
+              icon={<Building2 size={18} />}
             >
               <input
-                name="owner"
-                value={form.owner}
+                name="torre_bloque"
+                value={form.torre_bloque}
                 onChange={handleChange}
-                placeholder="Nombre del propietario"
+                placeholder={form.type === "Casa" ? "Ej. Sector A" : "Ej. Torre B"}
                 className="w-full rounded-xl border border-slate-200 py-3 pr-4 text-sm text-slate-900 outline-none transition focus:border-slate-400"
               />
             </FormField>
@@ -128,13 +147,13 @@ export default function NewPropertyPage() {
             >
               Cancelar
             </Link>
-
             <button
               type="submit"
-              className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800"
+              disabled={guardando}
+              className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save size={17} />
-              Guardar propiedad
+              {guardando ? "Guardando..." : "Guardar propiedad"}
             </button>
           </div>
         </form>
@@ -157,12 +176,10 @@ function FormField({
       <label className="mb-2 block text-sm font-medium text-slate-700">
         {label}
       </label>
-
       <div className="relative">
         <div className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
           {icon}
         </div>
-
         <div className="[&>input]:pl-11 [&>select]:pl-11">
           {children}
         </div>

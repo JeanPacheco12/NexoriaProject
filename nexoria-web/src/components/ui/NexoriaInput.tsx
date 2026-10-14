@@ -1,8 +1,14 @@
+
+import type { ChangeEvent } from "react";
+
 interface NexoriaInputProps {
   label: string;
   type?: "text" | "email" | "password";
   placeholder?: string;
   name?: string;
+  value?: string;
+  onChange?: (e: ChangeEvent<HTMLInputElement>) => void;
+  required?: boolean;
 }
 
 export default function NexoriaInput({
@@ -10,6 +16,9 @@ export default function NexoriaInput({
   type = "text",
   placeholder,
   name,
+  value,
+  onChange,
+  required,
 }: NexoriaInputProps) {
   return (
     <div className="flex w-full flex-col gap-2">
@@ -19,12 +28,14 @@ export default function NexoriaInput({
       >
         {label}
       </label>
-
       <input
         id={name}
         name={name}
         type={type}
         placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+        required={required}
         className="
           h-12
           w-full
