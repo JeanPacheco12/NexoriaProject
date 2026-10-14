@@ -54,23 +54,33 @@ export default function ResidentsPage() {
 
   // 1. NUEVO: Estado para guardar la lista que viene de PostgreSQL
   const [residentesBD, setResidentesBD] = useState<any[]>([]);
+  const [busqueda, setBusqueda] = useState("");
+  const [filtroTipo, setFiltroTipo] = useState("Todos");
+  const [filtroEstado, setFiltroEstado] = useState("Todos");
 
   // 2. NUEVO: Fetch al backend cuando la pantalla cargue
   useEffect(() => {
     const cargarResidentes = async () => {
       try {
-        const respuesta = await fetch('http://localhost:4000/api/residentes');
+        const respuesta = await fetch(
+          'https://nexoria-backend-670955609593.europe-west1.run.app/api/residentes'
+        );
         const datos = await respuesta.json();
         
         // Mapeamos los datos de la BD para que encajen con las columnas del frontend
         const datosFormateados = datos.map((res: any) => ({
           id: res.id_usuario,
           name: `${res.nombre} ${res.apellido}`,
-          property: "Por asignar", // Pendiente cruzar con tabla de Apartamentos
-          type: res.tipo_residente === 'PROPIETARIO' ? 'Propietario' : 'Inquilino',
-          phone: res.telefono || "Sin Registrar", 
-          vehicles: 0,
-          status: "Activo",
+          property: "Por asignar",
+          type: res.tipo_residente === "PROPIETARIO" ? "Propietario" : "Inquilino",
+          phone: res.telefono || "Sin Registrar",
+          vehicles: Number(res.total_vehiculos ?? 0),
+          status:
+            res.estado === "ACTIVO"
+              ? "Activo"
+              : res.estado === "INACTIVO"
+                ? "Inactivo"
+                : "Sin definir",
         }));
 
         setResidentesBD(datosFormateados);
@@ -98,7 +108,39 @@ export default function ResidentsPage() {
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, []);
+
+  const totalResidentes = residentesBD.length;
+
+  const totalPropietarios = residentesBD.filter(
+    (residente) => residente.type === "Propietario"
+  ).length;
+
+  const totalInquilinos = residentesBD.filter(
+    (residente) => residente.type === "Inquilino"
+  ).length;
+
+  const totalActivos = residentesBD.filter(
+    (residente) => residente.status === "Activo"
+  ).length;
+
+  const residentesFiltrados = residentesBD.filter((residente) => {
+    const texto = busqueda.toLowerCase().trim();
+
+    const coincideBusqueda =
+      residente.name.toLowerCase().includes(texto) ||
+      residente.property.toLowerCase().includes(texto) ||
+      residente.phone.toLowerCase().includes(texto);
+
+    const coincideTipo =
+      filtroTipo === "Todos" || residente.type === filtroTipo;
+
+    const coincideEstado =
+      filtroEstado === "Todos" || residente.status === filtroEstado;
+
+    return coincideBusqueda && coincideTipo && coincideEstado;
+  });
   return (
+    
     <main className="min-h-screen bg-slate-50 p-8">
       <div className="mx-auto max-w-7xl">
         <div className="mb-8 flex items-start justify-between">
@@ -121,31 +163,33 @@ export default function ResidentsPage() {
           </Link>
         </div>
 
+        
         <section className="mb-8 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             title="Total residentes"
-            value="128"
+            value={String(totalResidentes)}
             icon={<Users size={20} />}
           />
 
           <SummaryCard
             title="Propietarios"
-            value="82"
+            value={String(totalPropietarios)}
             icon={<Home size={20} />}
           />
 
           <SummaryCard
             title="Inquilinos"
-            value="46"
+            value={String(totalInquilinos)}
             icon={<UserCheck size={20} />}
           />
 
           <SummaryCard
             title="Residentes activos"
-            value="124"
+            value={String(totalActivos)}
             icon={<UserCheck size={20} />}
           />
         </section>
+
 
         <section className="rounded-2xl border border-slate-200 bg-white">
           <div className="flex flex-col gap-4 border-b border-slate-200 p-6 lg:flex-row lg:items-center lg:justify-between">
@@ -154,26 +198,37 @@ export default function ResidentsPage() {
                 size={18}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
               />
-
-              <input
-                type="text"
-                placeholder="Buscar por nombre, propiedad o teléfono..."
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              />
+                <input
+                  type="text"
+                  placeholder="Buscar por nombre, propiedad o teléfono..."
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-4 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
             </div>
 
             <div className="flex gap-3">
-              <select className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600 outline-none">
-                <option>Todos los tipos</option>
-                <option>Propietario</option>
-                <option>Inquilino</option>
+              
+              <select
+                value={filtroTipo}
+                onChange={(e) => setFiltroTipo(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600 outline-none"
+              >
+                <option value="Todos">Todos los tipos</option>
+                <option value="Propietario">Propietario</option>
+                <option value="Inquilino">Inquilino</option>
               </select>
 
-              <select className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600 outline-none">
-                <option>Todos los estados</option>
-                <option>Activo</option>
-                <option>Inactivo</option>
+              <select
+                value={filtroEstado}
+                onChange={(e) => setFiltroEstado(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600 outline-none"
+              >
+                <option value="Todos">Todos los estados</option>
+                <option value="Activo">Activo</option>
+                <option value="Inactivo">Inactivo</option>
               </select>
+
             </div>
           </div>
 
@@ -192,7 +247,7 @@ export default function ResidentsPage() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {residentesBD.map((resident, index) => (
+                {residentesFiltrados.map((resident, index) => (
                   <tr
                     key={resident.id}
                     className="transition hover:bg-slate-50"
@@ -263,7 +318,7 @@ export default function ResidentsPage() {
                         {openMenu === resident.name && (
                           <div
                             className={`absolute right-0 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-left shadow-lg ${
-                              index >= residentesBD.length - 2
+                              index >= residentesFiltrados.length - 2
                                 ? "bottom-11"
                                 : "top-11"
                             }`}
