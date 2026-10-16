@@ -180,6 +180,34 @@ app.get('/api/auth/me', requiereAutenticacion, (req, res) => {
     });
 });
 
+
+// ==========================================
+// AUTENTICACIÓN - CERRAR SESIÓN
+// ==========================================
+app.post('/api/auth/logout', requiereAutenticacion, (req, res) => {
+    req.session.destroy((error) => {
+        if (error) {
+            console.error('Error al cerrar sesión:', error);
+
+            return res.status(500).json({
+                error: 'No se pudo cerrar la sesión'
+            });
+        }
+
+        res.clearCookie('nexoria.sid', {
+            path: '/',
+            httpOnly: true,
+            secure: false,
+            sameSite: 'lax'
+        });
+
+        return res.json({
+            mensaje: 'Sesión cerrada correctamente'
+        });
+    });
+});
+
+
 // Obtener todos los residentes
 app.get('/api/residentes', requiereRol('ADMIN'), async (req, res) => {
     try {
@@ -2194,6 +2222,528 @@ app.patch('/api/reservas/:id/estado', requiereRol('ADMIN'), async (req, res) => 
     }
 });
 
+
+// ==========================================
+// FINANZAS - RESUMEN GENERAL
+// ==========================================
+app.get('/api/finanzas/resumen', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `WITH cargos AS (
+                SELECT
+                    ec.id_transaccion,
+                    ec.id_apartamento,
+                    ec.monto,
+                    ec.fecha_vencimiento,
+                    COALESCE(SUM(p.monto), 0) AS pagado
+                FROM estado_cuenta ec
+                LEFT JOIN pago p
+                    ON p.id_transaccion = ec.id_transaccion
+                LEFT JOIN apartamento a
+                    ON a.id_apartamento = ec.id_apartamento
+                LEFT JOIN reserva r
+                    ON r.id_reserva = ec.id_reserva
+                LEFT JOIN amenidad am
+                    ON am.id_amenidad = r.id_amenidad
+                WHERE a.id_condominio = $1
+                   OR am.id_condominio = $1
+                GROUP BY
+                    ec.id_transaccion,
+                    ec.id_apartamento,
+                    ec.monto,
+                    ec.fecha_vencimiento
+            )
+            SELECT
+                COALESCE(
+                    SUM(GREATEST(monto - pagado, 0)), 0
+                ) AS por_cobrar,
+                COUNT(DISTINCT id_apartamento)
+                    FILTER (
+                        WHERE fecha_vencimiento < CURRENT_DATE
+                          AND monto > pagado
+                    ) AS propiedades_con_mora
+            FROM cargos`,
+            [idCondominio]
+        );
+        const recaudado = await pool.query(
+            `SELECT COALESCE(SUM(p.monto), 0) AS total
+             FROM pago p
+             INNER JOIN estado_cuenta ec
+                 ON ec.id_transaccion = p.id_transaccion
+             LEFT JOIN apartamento a
+                 ON a.id_apartamento = ec.id_apartamento
+             LEFT JOIN reserva r
+                 ON r.id_reserva = ec.id_reserva
+             LEFT JOIN amenidad am
+                 ON am.id_amenidad = r.id_amenidad
+             WHERE (a.id_condominio = $1 OR am.id_condominio = $1)
+               AND p.fecha_pago >= DATE_TRUNC('month', CURRENT_TIMESTAMP)
+               AND p.fecha_pago < DATE_TRUNC('month', CURRENT_TIMESTAMP)
+                   + INTERVAL '1 month'`,
+            [idCondominio]
+        );
+        return res.json({
+            por_cobrar: Number(resultado.rows[0].por_cobrar),
+            recaudado_mes: Number(recaudado.rows[0].total),
+            propiedades_con_mora: Number(
+                resultado.rows[0].propiedades_con_mora
+            )
+        });
+    } catch (error) {
+        console.error('Error al consultar resumen financiero:', error);
+        return res.status(500).json({
+            error: 'Error al consultar el resumen financiero'
+        });
+    }
+});
+
+
+// ==========================================
+// FINANZAS - ESTADOS DE CUENTA POR PROPIEDAD
+// ==========================================
+app.get('/api/finanzas/estados-cuenta', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `SELECT
+                a.id_apartamento AS id,
+                a.numero_identificador AS property,
+                a.torre_bloque,
+                COALESCE(propietario.nombre, 'Sin propietario asignado') AS owner,
+                COALESCE(cargos.balance, 0)::numeric AS balance,
+                COALESCE(cargos.total_cargos, 0)::integer AS total_cargos,
+                cargos.ultimo_pago,
+                CASE
+                    WHEN COALESCE(cargos.balance, 0) = 0 THEN 'Al día'
+                    WHEN COALESCE(cargos.vencidos, 0) > 0 THEN 'En mora'
+                    ELSE 'Pendiente'
+                END AS status
+             FROM apartamento a
+             LEFT JOIN LATERAL (
+                SELECT CONCAT_WS(' ', u.nombre, u.apellido) AS nombre
+                FROM residente_apartamento ra
+                INNER JOIN residente r ON r.id_usuario = ra.id_residente
+                INNER JOIN usuario u ON u.id_usuario = r.id_usuario
+                WHERE ra.id_apartamento = a.id_apartamento
+                  AND ra.fecha_ingreso <= CURRENT_DATE
+                  AND ra.fecha_salida IS NULL
+                  AND r.tipo_residente = 'PROPIETARIO'
+                  AND u.id_condominio = a.id_condominio
+                ORDER BY u.id_usuario
+                LIMIT 1
+             ) propietario ON TRUE
+             LEFT JOIN LATERAL (
+                SELECT
+                    SUM(GREATEST(ec.monto - COALESCE(pg.pagado, 0), 0)) AS balance,
+                    COUNT(*) AS total_cargos,
+                    COUNT(*) FILTER (
+                        WHERE ec.fecha_vencimiento < CURRENT_DATE
+                          AND ec.monto > COALESCE(pg.pagado, 0)
+                    ) AS vencidos,
+                    MAX(pg.ultimo_pago) AS ultimo_pago
+                FROM estado_cuenta ec
+                LEFT JOIN LATERAL (
+                    SELECT SUM(p.monto) AS pagado, MAX(p.fecha_pago) AS ultimo_pago
+                    FROM pago p
+                    WHERE p.id_transaccion = ec.id_transaccion
+                ) pg ON TRUE
+                WHERE ec.id_apartamento = a.id_apartamento
+             ) cargos ON TRUE
+             WHERE a.id_condominio = $1
+             ORDER BY a.numero_identificador, a.id_apartamento`,
+            [idCondominio]
+        );
+        return res.json(resultado.rows.map(fila => ({
+            ...fila,
+            balance: Number(fila.balance)
+        })));
+    } catch (error) {
+        console.error('Error al consultar estados de cuenta:', error);
+        return res.status(500).json({ error: 'Error al consultar estados de cuenta' });
+    }
+});
+// ==========================================
+// FINANZAS - HISTORIAL DE MOVIMIENTOS
+// ==========================================
+app.get('/api/finanzas/movimientos', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const limite = Math.min(Math.max(Number(req.query.limit) || 20, 1), 200);
+        const resultado = await pool.query(
+            `WITH movimientos AS (
+                SELECT
+                    ec.id_transaccion AS id,
+                    ec.fecha_emision::timestamp AS fecha,
+                    COALESCE(a.numero_identificador, 'Reservación') AS property,
+                    COALESCE(ec.tipo_cargo, 'OTRO') AS tipo,
+                    ec.concepto,
+                    ec.monto AS amount,
+                    'CARGO' AS naturaleza
+                FROM estado_cuenta ec
+                LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+                LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+                LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+                WHERE a.id_condominio = $1 OR am.id_condominio = $1
+                UNION ALL
+                SELECT
+                    p.id_pago AS id,
+                    p.fecha_pago::timestamp AS fecha,
+                    COALESCE(a.numero_identificador, 'Reservación') AS property,
+                    'PAGO' AS tipo,
+                    COALESCE(NULLIF(p.observaciones, ''), 'Pago - ' || p.metodo_pago) AS concepto,
+                    p.monto AS amount,
+                    'PAGO' AS naturaleza
+                FROM pago p
+                INNER JOIN estado_cuenta ec ON ec.id_transaccion = p.id_transaccion
+                LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+                LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+                LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+                WHERE a.id_condominio = $1 OR am.id_condominio = $1
+            )
+            SELECT * FROM movimientos
+            ORDER BY fecha DESC NULLS LAST, id DESC
+            LIMIT $2`,
+            [idCondominio, limite]
+        );
+        return res.json(resultado.rows.map(fila => ({
+            ...fila,
+            amount: Number(fila.amount)
+        })));
+    } catch (error) {
+        console.error('Error al consultar movimientos:', error);
+        return res.status(500).json({ error: 'Error al consultar movimientos' });
+    }
+});
+// ==========================================
+// FINANZAS - DETALLE DE ESTADO DE CUENTA
+// ==========================================
+app.get('/api/finanzas/estado-cuenta/:id', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const idCondominio = req.session.usuario.id_condominio;
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            return res.status(400).json({ error: 'Propiedad inválida' });
+        }
+        const propiedad = await pool.query(
+            `SELECT id_apartamento, numero_identificador, torre_bloque
+             FROM apartamento
+             WHERE id_apartamento = $1 AND id_condominio = $2`,
+            [id, idCondominio]
+        );
+        if (propiedad.rows.length === 0) {
+            return res.status(404).json({ error: 'Propiedad no encontrada' });
+        }
+        const cargos = await pool.query(
+            `SELECT
+                ec.id_transaccion,
+                ec.concepto,
+                ec.tipo_cargo,
+                ec.fecha_emision,
+                ec.fecha_vencimiento,
+                ec.estado_pago,
+                ec.monto,
+                COALESCE(pg.pagado, 0) AS pagado,
+                GREATEST(ec.monto - COALESCE(pg.pagado, 0), 0) AS saldo
+             FROM estado_cuenta ec
+             LEFT JOIN LATERAL (
+                SELECT SUM(monto) AS pagado
+                FROM pago
+                WHERE id_transaccion = ec.id_transaccion
+             ) pg ON TRUE
+             WHERE ec.id_apartamento = $1
+             ORDER BY ec.fecha_emision DESC NULLS LAST, ec.id_transaccion DESC`,
+            [id]
+        );
+        const pagos = await pool.query(
+            `SELECT
+                p.id_pago,
+                p.id_transaccion,
+                p.monto,
+                p.fecha_pago,
+                p.metodo_pago,
+                p.referencia,
+                p.observaciones
+             FROM pago p
+             INNER JOIN estado_cuenta ec ON ec.id_transaccion = p.id_transaccion
+             WHERE ec.id_apartamento = $1
+             ORDER BY p.fecha_pago DESC, p.id_pago DESC`,
+            [id]
+        );
+        const cargosNormalizados = cargos.rows.map(fila => ({
+            ...fila,
+            monto: Number(fila.monto),
+            pagado: Number(fila.pagado),
+            saldo: Number(fila.saldo)
+        }));
+        return res.json({
+            propiedad: propiedad.rows[0],
+            cargos: cargosNormalizados,
+            pagos: pagos.rows.map(fila => ({
+                ...fila,
+                monto: Number(fila.monto)
+            })),
+            saldo_total: cargosNormalizados.reduce((total, cargo) => total + cargo.saldo, 0)
+        });
+    } catch (error) {
+        console.error('Error al consultar detalle financiero:', error);
+        return res.status(500).json({ error: 'Error al consultar detalle financiero' });
+    }
+});
+// ==========================================
+// FINANZAS - REGISTRAR CUOTA O MULTA
+// ==========================================
+app.post('/api/finanzas/cargos', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const { id_apartamento, tipo_cargo, concepto, monto, fecha_vencimiento } = req.body || {};
+        const id = Number(id_apartamento);
+        const cantidad = Number(monto);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+            return res.status(400).json({ error: 'Selecciona una propiedad válida' });
+        }
+        if (!['CUOTA_ORDINARIA', 'CUOTA_EXTRAORDINARIA', 'MULTA'].includes(tipo_cargo)) {
+            return res.status(400).json({ error: 'Tipo de cargo inválido' });
+        }
+        if (typeof concepto !== 'string' || !concepto.trim() || concepto.trim().length > 500) {
+            return res.status(400).json({ error: 'Ingresa un concepto válido' });
+        }
+        if (!Number.isFinite(cantidad) || cantidad <= 0 || Math.round(cantidad * 100) !== cantidad * 100) {
+            return res.status(400).json({ error: 'El monto debe ser positivo y tener máximo dos decimales' });
+        }
+        if (typeof fecha_vencimiento !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(fecha_vencimiento) ||
+            Number.isNaN(Date.parse(fecha_vencimiento))) {
+            return res.status(400).json({ error: 'Fecha de vencimiento inválida' });
+        }
+        const resultado = await pool.query(
+            `INSERT INTO estado_cuenta
+                (id_apartamento, id_reserva, monto, concepto, estado_pago,
+                 tipo_cargo, fecha_emision, fecha_vencimiento)
+             SELECT a.id_apartamento, NULL, $3, $4, 'PENDIENTE',
+                    $5, CURRENT_DATE, $6::date
+             FROM apartamento a
+             WHERE a.id_apartamento = $1 AND a.id_condominio = $2
+             RETURNING *`,
+            [id, idCondominio, cantidad, concepto.trim(), tipo_cargo, fecha_vencimiento]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Propiedad no encontrada en este condominio' });
+        }
+        return res.status(201).json({
+            mensaje: 'Cargo registrado correctamente',
+            cargo: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al registrar cargo:', error);
+        return res.status(500).json({ error: 'Error al registrar cargo' });
+    }
+});
+// ==========================================
+// FINANZAS - REGISTRAR PAGO
+// ==========================================
+app.post('/api/finanzas/pagos', requiereRol('ADMIN'), async (req, res) => {
+    const { id_transaccion, monto, metodo_pago, referencia, observaciones } = req.body || {};
+    const id = Number(id_transaccion);
+    const cantidad = Number(monto);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Selecciona un cargo válido' });
+    }
+    if (!Number.isFinite(cantidad) || cantidad <= 0 ||
+        Math.abs(cantidad * 100 - Math.round(cantidad * 100)) > 0.000001) {
+        return res.status(400).json({ error: 'Monto de pago inválido' });
+    }
+    if (!['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'DEPOSITO'].includes(metodo_pago)) {
+        return res.status(400).json({ error: 'Método de pago inválido' });
+    }
+    if ((referencia != null && typeof referencia !== 'string') ||
+        (observaciones != null && typeof observaciones !== 'string') ||
+        (typeof referencia === 'string' && referencia.length > 100)) {
+        return res.status(400).json({ error: 'Referencia u observaciones inválidas' });
+    }
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const resultado = await client.query(
+            `SELECT ec.id_transaccion, ec.monto
+             FROM estado_cuenta ec
+             LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+             LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+             LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+             WHERE ec.id_transaccion = $1
+               AND (a.id_condominio = $2 OR am.id_condominio = $2)
+             FOR UPDATE OF ec`,
+            [id, req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Cargo no encontrado' });
+        }
+        const pagado = await client.query(
+            `SELECT COALESCE(SUM(monto), 0) AS total
+             FROM pago WHERE id_transaccion = $1`,
+            [id]
+        );
+        const montoCargo = Math.round(Number(resultado.rows[0].monto) * 100);
+        const montoPagado = Math.round(Number(pagado.rows[0].total) * 100);
+        const montoNuevo = Math.round(cantidad * 100);
+        if (montoNuevo > montoCargo - montoPagado) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'El pago supera el saldo pendiente' });
+        }
+        const nuevoPago = await client.query(
+            `INSERT INTO pago
+                (id_transaccion, monto, metodo_pago, referencia, observaciones)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING *`,
+            [id, cantidad, metodo_pago, referencia?.trim() || null, observaciones?.trim() || null]
+        );
+        const nuevoEstado = montoPagado + montoNuevo === montoCargo
+            ? 'PAGADO'
+            : 'PARCIAL';
+        await client.query(
+            `UPDATE estado_cuenta SET estado_pago = $1 WHERE id_transaccion = $2`,
+            [nuevoEstado, id]
+        );
+        await client.query('COMMIT');
+        return res.status(201).json({
+            mensaje: 'Pago registrado correctamente',
+            pago: nuevoPago.rows[0],
+            estado_pago: nuevoEstado,
+            saldo_pendiente: (montoCargo - montoPagado - montoNuevo) / 100
+        });
+    } catch (error) {
+        if (client) {
+            try {
+                await client.query('ROLLBACK');
+            } catch (rollbackError) {
+                console.error('Error al revertir pago:', rollbackError);
+            }
+        }
+        console.error('Error al registrar pago:', error);
+        return res.status(500).json({ error: 'Error al registrar pago' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+// ==========================================
+// FINANZAS - GENERAR CUOTAS MASIVAS
+// ==========================================
+
+app.post('/api/finanzas/cuotas/masivas', requiereRol('ADMIN'), async (req, res) => {
+    const idCondominio = req.session.usuario.id_condominio;
+    const { tipo_cargo, concepto, monto, fecha_vencimiento } = req.body || {};
+    const cantidad = Number(monto);
+    if (!['CUOTA_ORDINARIA', 'CUOTA_EXTRAORDINARIA'].includes(tipo_cargo)) {
+        return res.status(400).json({ error: 'Tipo de cuota inválido' });
+    }
+    if (typeof concepto !== 'string' || !concepto.trim() || concepto.trim().length > 500) {
+        return res.status(400).json({ error: 'Concepto inválido' });
+    }
+    if (!Number.isFinite(cantidad) || cantidad <= 0 || cantidad > 9999999999.99 || Math.abs(cantidad * 100 - Math.round(cantidad * 100)) > 0.000001) {
+        return res.status(400).json({ error: 'Monto inválido' });
+    }
+    if (typeof fecha_vencimiento !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha_vencimiento)) {
+        return res.status(400).json({ error: 'Fecha de vencimiento inválida' });
+    }
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [19101, idCondominio]);
+        const fecha = await client.query(
+            `SELECT TO_CHAR($1::date, 'YYYY-MM-DD') AS fecha`,
+            [fecha_vencimiento]
+        );
+        if (fecha.rows[0].fecha !== fecha_vencimiento) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: 'Fecha de vencimiento inválida' });
+        }
+        const propiedades = await client.query(
+            `SELECT a.id_apartamento
+             FROM apartamento a
+             WHERE a.id_condominio = $1
+               AND EXISTS (
+                   SELECT 1
+                   FROM residente_apartamento ra
+                   INNER JOIN residente r ON r.id_usuario = ra.id_residente
+                   WHERE ra.id_apartamento = a.id_apartamento
+                     AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                     AND ra.fecha_ingreso <= CURRENT_DATE
+                     AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+               )
+             ORDER BY a.id_apartamento`,
+            [idCondominio]
+        );
+        const totalElegibles = propiedades.rowCount;
+        const totalPropiedades = await client.query(
+            `SELECT COUNT(*)::integer AS total FROM apartamento WHERE id_condominio = $1`,
+            [idCondominio]
+        );
+        const totalExcluidas = totalPropiedades.rows[0].total - totalElegibles;
+        if (totalElegibles === 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'No hay propiedades con propietarios o inquilinos activos para generar cuotas'
+            });
+        }
+        const duplicados = await client.query(
+            `SELECT COUNT(*)::integer AS total
+             FROM estado_cuenta ec
+             INNER JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+             WHERE a.id_condominio = $1
+               AND ec.tipo_cargo = $2
+               AND LOWER(TRIM(ec.concepto)) = LOWER($3)
+               AND ec.fecha_vencimiento = $4::date`,
+            [idCondominio, tipo_cargo, concepto.trim(), fecha_vencimiento]
+        );
+        if (duplicados.rows[0].total > 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'Ya existen cuotas con ese tipo, concepto y vencimiento. Revisa los cargos antes de generar nuevamente.'
+            });
+        }
+        const resultado = await client.query(
+            `INSERT INTO estado_cuenta
+                (id_apartamento, id_reserva, monto, concepto, estado_pago, tipo_cargo, fecha_emision, fecha_vencimiento)
+             SELECT a.id_apartamento, NULL, $2, $3, 'PENDIENTE', $4, CURRENT_DATE, $5::date
+             FROM apartamento a
+             WHERE a.id_condominio = $1
+               AND EXISTS (
+                   SELECT 1
+                   FROM residente_apartamento ra
+                   INNER JOIN residente r ON r.id_usuario = ra.id_residente
+                   WHERE ra.id_apartamento = a.id_apartamento
+                     AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                     AND ra.fecha_ingreso <= CURRENT_DATE
+                     AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+               )
+             RETURNING id_transaccion`,
+            [idCondominio, cantidad, concepto.trim(), tipo_cargo, fecha_vencimiento]
+        );
+        await client.query('COMMIT');
+        return res.status(201).json({
+            mensaje: 'Cuotas generadas correctamente',
+            total_generadas: resultado.rowCount,
+            propiedades_excluidas: totalExcluidas
+        });
+    } catch (error) {
+        if (client) {
+            try {
+                await client.query('ROLLBACK');
+            } catch (rollbackError) {
+                console.error('Error al revertir cuotas:', rollbackError);
+            }
+        }
+        console.error('Error al generar cuotas masivas:', error);
+        return res.status(500).json({ error: 'Error al generar cuotas masivas' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
 // ==========================================
 // CONFIGURACIÓN - CONSULTAR
 // ==========================================
@@ -2729,6 +3279,1755 @@ app.patch('/api/notificaciones/leer-todas', requiereRol('ADMIN'), async (req, re
         });
     }
 });
+
+
+// ==========================================
+// PAQUETERÍA - VALIDACIONES Y FUNCIONES AUXILIARES
+// ==========================================
+const paqueteIdValido = (valor) => Number.isSafeInteger(Number(valor)) && Number(valor) > 0;
+const textoPaqueteValido = (valor, maximo) => typeof valor === 'string' && valor.trim().length > 0 && valor.trim().length <= maximo;
+const seleccionarPaquete = `
+    SELECT p.*, a.numero_identificador AS propiedad, a.torre_bloque
+    FROM paquete p
+    INNER JOIN apartamento a ON a.id_apartamento = p.id_apartamento
+    WHERE p.id_condominio = $1 AND a.id_condominio = $1
+`;
+async function validarDestinoPaquete(idCondominio, idApartamento, idResidente) {
+    const propiedad = await pool.query(
+        `SELECT id_apartamento FROM apartamento
+         WHERE id_apartamento = $1 AND id_condominio = $2`,
+        [idApartamento, idCondominio]
+    );
+    if (propiedad.rows.length === 0) return 'La propiedad no pertenece al condominio';
+    if (idResidente !== null) {
+        const residente = await pool.query(
+            `SELECT 1 FROM residente r
+             INNER JOIN usuario u ON u.id_usuario = r.id_usuario
+             INNER JOIN residente_apartamento ra ON ra.id_residente = r.id_usuario
+             WHERE r.id_usuario = $1 AND u.id_condominio = $2
+               AND ra.id_apartamento = $3
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             LIMIT 1`,
+            [idResidente, idCondominio, idApartamento]
+        );
+        if (residente.rows.length === 0) return 'El residente no tiene una asignación activa en esa propiedad';
+    }
+    return null;
+}
+// ==========================================
+// PAQUETERÍA - LISTAR PAQUETES
+// ==========================================
+app.get('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    try {
+        const resultado = await pool.query(
+            `${seleccionarPaquete} ORDER BY p.fecha_recepcion DESC, p.id_paquete DESC`,
+            [req.session.usuario.id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al consultar paquetes:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar los paquetes' });
+    }
+});
+
+// Destinatarios de paquetería: propietarios e inquilinos activos
+app.get('/api/paqueteria/destinatarios', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    try {
+        const resultado = await pool.query(
+            `SELECT DISTINCT
+                r.id_usuario AS id_residente,
+                a.id_apartamento,
+                CONCAT_WS(' ', u.nombre, u.apellido) AS nombre,
+                a.numero_identificador AS propiedad,
+                a.torre_bloque
+             FROM residente_apartamento ra
+             INNER JOIN residente r ON r.id_usuario = ra.id_residente
+             INNER JOIN usuario u ON u.id_usuario = r.id_usuario
+             INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+             WHERE a.id_condominio = $1
+               AND u.id_condominio = $1
+               AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             ORDER BY nombre, propiedad, id_residente, id_apartamento`,
+            [req.session.usuario.id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al consultar destinatarios:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar los destinatarios' });
+    }
+});
+
+
+// ==========================================
+// PAQUETERÍA - DETALLE DE PAQUETE
+// ==========================================
+app.get('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
+    try {
+        const resultado = await pool.query(
+            `${seleccionarPaquete} AND p.id_paquete = $2`,
+            [req.session.usuario.id_condominio, id]
+        );
+        if (resultado.rows.length === 0) return res.status(404).json({ error: 'Paquete no encontrado' });
+        return res.json(resultado.rows[0]);
+    } catch (error) {
+        console.error('Error al consultar paquete:', error);
+        return res.status(500).json({ error: 'No se pudo consultar el paquete' });
+    }
+});
+// ==========================================
+// PAQUETERÍA - REGISTRAR PAQUETE
+// ==========================================
+
+app.post('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    const { id_apartamento, id_residente, nombre_destinatario, empresa_transporte, numero_guia, recibido_por, observaciones, tipo, fecha_recepcion } = req.body || {};
+    if (!paqueteIdValido(id_apartamento)) return res.status(400).json({ error: 'Selecciona una propiedad válida' });
+    const residente = id_residente === undefined || id_residente === null || id_residente === '' ? null : Number(id_residente);
+    if (residente !== null && !paqueteIdValido(residente)) return res.status(400).json({ error: 'Residente inválido' });
+    if (!textoPaqueteValido(nombre_destinatario, 150)) return res.status(400).json({ error: 'Destinatario inválido' });
+    if (!textoPaqueteValido(empresa_transporte, 100)) return res.status(400).json({ error: 'Empresa de transporte inválida' });
+    if (!textoPaqueteValido(recibido_por, 150)) return res.status(400).json({ error: 'Indica quién recibió el paquete' });
+    if (numero_guia != null && (typeof numero_guia !== 'string' || numero_guia.length > 100)) return res.status(400).json({ error: 'Número de guía inválido' });
+    if (observaciones != null && typeof observaciones !== 'string') return res.status(400).json({ error: 'Observaciones inválidas' });
+    if (!['Paquete', 'Sobre', 'Correspondencia', 'Otro'].includes(tipo)) return res.status(400).json({ error: 'Tipo de envío inválido' });
+    if (typeof fecha_recepcion !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00-06:00$/.test(fecha_recepcion)) {
+        return res.status(400).json({ error: 'Fecha de recepción inválida' });
+    }
+    const fecha = new Date(fecha_recepcion);
+    if (Number.isNaN(fecha.getTime()) || fecha.getTime() > Date.now()) {
+        return res.status(400).json({ error: 'La recepción no puede tener una fecha inválida o futura' });
+    }
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const errorDestino = await validarDestinoPaquete(idCondominio, Number(id_apartamento), residente);
+        if (errorDestino) return res.status(400).json({ error: errorDestino });
+        const resultado = await pool.query(
+            `INSERT INTO paquete
+                (id_condominio, id_apartamento, id_residente, nombre_destinatario, empresa_transporte, numero_guia, recibido_por, observaciones, tipo, fecha_recepcion)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING *`,
+            [idCondominio, Number(id_apartamento), residente, nombre_destinatario.trim(), empresa_transporte.trim(), numero_guia?.trim() || null, recibido_por.trim(), observaciones?.trim() || null, tipo, fecha]
+        );
+        return res.status(201).json({ mensaje: 'Paquete registrado correctamente', paquete: resultado.rows[0] });
+    } catch (error) {
+        console.error('Error al registrar paquete:', error);
+        return res.status(500).json({ error: 'No se pudo registrar el paquete' });
+    }
+});
+
+// ==========================================
+// PAQUETERÍA - EDITAR PAQUETE PENDIENTE
+// ==========================================
+
+app.put('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
+    const { id_apartamento, id_residente, nombre_destinatario, empresa_transporte, numero_guia, recibido_por, observaciones, tipo, fecha_recepcion } = req.body || {};
+    if (!paqueteIdValido(id_apartamento)) return res.status(400).json({ error: 'Selecciona una propiedad válida' });
+    const residente = id_residente === undefined || id_residente === null || id_residente === '' ? null : Number(id_residente);
+    if (residente !== null && !paqueteIdValido(residente)) return res.status(400).json({ error: 'Residente inválido' });
+    if (!textoPaqueteValido(nombre_destinatario, 150) || !textoPaqueteValido(empresa_transporte, 100) || !textoPaqueteValido(recibido_por, 150)) {
+        return res.status(400).json({ error: 'Completa correctamente los datos del paquete' });
+    }
+    if (numero_guia != null && (typeof numero_guia !== 'string' || numero_guia.length > 100)) return res.status(400).json({ error: 'Número de guía inválido' });
+    if (observaciones != null && typeof observaciones !== 'string') return res.status(400).json({ error: 'Observaciones inválidas' });
+    if (!['Paquete', 'Sobre', 'Correspondencia', 'Otro'].includes(tipo)) return res.status(400).json({ error: 'Tipo de envío inválido' });
+    if (typeof fecha_recepcion !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00-06:00$/.test(fecha_recepcion)) {
+        return res.status(400).json({ error: 'Fecha de recepción inválida' });
+    }
+    const fecha = new Date(fecha_recepcion);
+    if (Number.isNaN(fecha.getTime()) || fecha.getTime() > Date.now()) {
+        return res.status(400).json({ error: 'La recepción no puede tener una fecha inválida o futura' });
+    }
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const errorDestino = await validarDestinoPaquete(idCondominio, Number(id_apartamento), residente);
+        if (errorDestino) return res.status(400).json({ error: errorDestino });
+        const resultado = await pool.query(
+            `UPDATE paquete
+             SET id_apartamento = $1,
+                 id_residente = $2,
+                 nombre_destinatario = $3,
+                 empresa_transporte = $4,
+                 numero_guia = $5,
+                 recibido_por = $6,
+                 observaciones = $7,
+                 tipo = $8,
+                 fecha_recepcion = $9
+             WHERE id_paquete = $10
+               AND id_condominio = $11
+               AND estado = 'PENDIENTE'
+             RETURNING *`,
+            [Number(id_apartamento), residente, nombre_destinatario.trim(), empresa_transporte.trim(), numero_guia?.trim() || null, recibido_por.trim(), observaciones?.trim() || null, tipo, fecha, Number(req.params.id), idCondominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Paquete no encontrado o ya entregado' });
+        }
+        return res.json({ mensaje: 'Paquete actualizado correctamente', paquete: resultado.rows[0] });
+    } catch (error) {
+        console.error('Error al editar paquete:', error);
+        return res.status(500).json({ error: 'No se pudo editar el paquete' });
+    }
+});
+
+// ==========================================
+// PAQUETERÍA - CONFIRMAR ENTREGA
+// ==========================================
+app.patch('/api/paqueteria/:id/entregar', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+    if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
+    const { entregado_a, entregado_por, fecha_entrega } = req.body || {};
+    if (!textoPaqueteValido(entregado_a, 150) || !textoPaqueteValido(entregado_por, 150)) {
+        return res.status(400).json({ error: 'Indica quién recibió y quién entregó el paquete' });
+    }
+    const fecha = fecha_entrega ? new Date(fecha_entrega) : new Date();
+    if (Number.isNaN(fecha.getTime())) return res.status(400).json({ error: 'Fecha de entrega inválida' });
+    try {
+        const resultado = await pool.query(
+            `UPDATE paquete
+             SET estado = 'ENTREGADO', fecha_entrega = $1, entregado_a = $2, entregado_por = $3
+             WHERE id_paquete = $4 AND id_condominio = $5 AND estado = 'PENDIENTE'
+             RETURNING *`,
+            [fecha, entregado_a.trim(), entregado_por.trim(), Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) return res.status(404).json({ error: 'Paquete no encontrado o ya entregado' });
+        return res.json({ mensaje: 'Entrega registrada correctamente', paquete: resultado.rows[0] });
+    } catch (error) {
+        console.error('Error al entregar paquete:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la entrega' });
+    }
+});
+
+
+// ==========================================
+// INCIDENCIAS - VALIDACIONES Y FUNCIONES AUXILIARES
+// ==========================================
+const incidenciaIdValido = (valor) => /^[1-9]\d*$/.test(String(valor)) && Number.isSafeInteger(Number(valor));
+const textoIncidenciaValido = (valor, maximo) => typeof valor === 'string' && valor.trim().length > 0 && valor.trim().length <= maximo;
+const categoriasIncidencia = ['MANTENIMIENTO', 'SEGURIDAD', 'LIMPIEZA', 'SERVICIOS', 'CONVIVENCIA', 'OTRO'];
+const prioridadesIncidencia = ['BAJA', 'MEDIA', 'ALTA'];
+function validarDatosIncidencia(datos) {
+    if (!textoIncidenciaValido(datos.titulo, 200)) return 'Ingresa un título válido (máximo 200 caracteres)';
+    if (!categoriasIncidencia.includes(datos.categoria)) return 'Categoría inválida';
+    if (!textoIncidenciaValido(datos.ubicacion, 200)) return 'Ingresa una ubicación válida (máximo 200 caracteres)';
+    if (!prioridadesIncidencia.includes(datos.prioridad)) return 'Prioridad inválida';
+    if (!textoIncidenciaValido(datos.reportado_por, 150)) return 'Indica quién reportó la incidencia';
+    if (datos.descripcion != null && typeof datos.descripcion !== 'string') return 'Descripción inválida';
+    return null;
+}
+function validarFechaIncidencia(valor) {
+    if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00-06:00$/.test(valor)) return null;
+    const fecha = new Date(valor);
+    if (Number.isNaN(fecha.getTime()) || fecha.getTime() > Date.now()) return null;
+    const partes = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Guatemala',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    }).formatToParts(fecha);
+    const valorParte = (tipo) => partes.find((parte) => parte.type === tipo)?.value || '';
+    const fechaNormalizada = `${valorParte('year')}-${valorParte('month')}-${valorParte('day')}T${valorParte('hour').replace('24', '00')}:${valorParte('minute')}:00-06:00`;
+    return fechaNormalizada === valor ? fecha : null;
+}
+// ==========================================
+// INCIDENCIAS - LISTADO
+// ==========================================
+app.get('/api/incidencias', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const resultado = await pool.query(
+            `SELECT * FROM incidencia
+             WHERE id_condominio = $1
+             ORDER BY fecha_reporte DESC, id_incidencia DESC`,
+            [req.session.usuario.id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al listar incidencias:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar las incidencias' });
+    }
+});
+// ==========================================
+// INCIDENCIAS - DETALLE
+// ==========================================
+app.get('/api/incidencias/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!incidenciaIdValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de incidencia inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT * FROM incidencia
+             WHERE id_incidencia = $1 AND id_condominio = $2`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Incidencia no encontrada' });
+        }
+        return res.json(resultado.rows[0]);
+    } catch (error) {
+        console.error('Error al consultar incidencia:', error);
+        return res.status(500).json({ error: 'No se pudo consultar la incidencia' });
+    }
+});
+// ==========================================
+// INCIDENCIAS - REGISTRAR
+// ==========================================
+app.post('/api/incidencias', requiereRol('ADMIN'), async (req, res) => {
+    const datos = req.body || {};
+    const errorValidacion = validarDatosIncidencia(datos);
+    if (errorValidacion) return res.status(400).json({ error: errorValidacion });
+    let fechaReporte = new Date();
+    if (datos.fecha_reporte !== undefined && datos.fecha_reporte !== null) {
+        fechaReporte = validarFechaIncidencia(datos.fecha_reporte);
+        if (!fechaReporte) return res.status(400).json({ error: 'Fecha de reporte inválida o futura' });
+    }
+    try {
+        const resultado = await pool.query(
+            `INSERT INTO incidencia
+                (id_condominio, titulo, descripcion, categoria, ubicacion, prioridad, estado, fecha_reporte, reportado_por)
+             VALUES ($1, $2, $3, $4, $5, $6, 'PENDIENTE', $7, $8)
+             RETURNING *`,
+            [
+                req.session.usuario.id_condominio,
+                datos.titulo.trim(),
+                datos.descripcion?.trim() || null,
+                datos.categoria,
+                datos.ubicacion.trim(),
+                datos.prioridad,
+                fechaReporte,
+                datos.reportado_por.trim()
+            ]
+        );
+        return res.status(201).json({
+            mensaje: 'Incidencia registrada correctamente',
+            incidencia: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al registrar incidencia:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la incidencia' });
+    }
+});
+// ==========================================
+// INCIDENCIAS - EDITAR INFORMACIÓN
+// ==========================================
+app.put('/api/incidencias/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!incidenciaIdValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de incidencia inválido' });
+    }
+    const datos = req.body || {};
+    const errorValidacion = validarDatosIncidencia(datos);
+    if (errorValidacion) return res.status(400).json({ error: errorValidacion });
+    if (datos.fecha_reporte === undefined || datos.fecha_reporte === null) {
+        return res.status(400).json({ error: 'La fecha de reporte es obligatoria para editar' });
+    }
+    const fechaReporte = validarFechaIncidencia(datos.fecha_reporte);
+    if (!fechaReporte) return res.status(400).json({ error: 'Fecha de reporte inválida o futura' });
+    try {
+        const resultado = await pool.query(
+            `UPDATE incidencia
+             SET titulo = $1,
+                 descripcion = $2,
+                 categoria = $3,
+                 ubicacion = $4,
+                 prioridad = $5,
+                 reportado_por = $6,
+                 fecha_reporte = $7
+             WHERE id_incidencia = $8
+               AND id_condominio = $9
+               AND estado <> 'RESUELTA'
+             RETURNING *`,
+            [
+                datos.titulo.trim(),
+                datos.descripcion?.trim() || null,
+                datos.categoria,
+                datos.ubicacion.trim(),
+                datos.prioridad,
+                datos.reportado_por.trim(),
+                fechaReporte,
+                Number(req.params.id),
+                req.session.usuario.id_condominio
+            ]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Incidencia no encontrada o ya resuelta' });
+        }
+        return res.json({
+            mensaje: 'Incidencia actualizada correctamente',
+            incidencia: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al editar incidencia:', error);
+        return res.status(500).json({ error: 'No se pudo editar la incidencia' });
+    }
+});
+// ==========================================
+// INCIDENCIAS - INICIAR ATENCIÓN
+// ==========================================
+app.patch('/api/incidencias/:id/iniciar', requiereRol('ADMIN'), async (req, res) => {
+    if (!incidenciaIdValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de incidencia inválido' });
+    }
+    const { responsable } = req.body || {};
+    if (!textoIncidenciaValido(responsable, 150)) {
+        return res.status(400).json({ error: 'Indica un responsable válido (máximo 150 caracteres)' });
+    }
+    try {
+        const resultado = await pool.query(
+            `UPDATE incidencia
+             SET estado = 'EN_PROCESO',
+                 responsable = $1,
+                 fecha_inicio = CURRENT_TIMESTAMP
+             WHERE id_incidencia = $2
+               AND id_condominio = $3
+               AND estado = 'PENDIENTE'
+             RETURNING *`,
+            [responsable.trim(), Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(409).json({ error: 'La incidencia no existe o ya no está pendiente' });
+        }
+        return res.json({
+            mensaje: 'Atención iniciada correctamente',
+            incidencia: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al iniciar atención:', error);
+        return res.status(500).json({ error: 'No se pudo iniciar la atención' });
+    }
+});
+// ==========================================
+// INCIDENCIAS - RESOLVER
+// ==========================================
+app.patch('/api/incidencias/:id/resolver', requiereRol('ADMIN'), async (req, res) => {
+    if (!incidenciaIdValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de incidencia inválido' });
+    }
+    const { resolucion } = req.body || {};
+    if (typeof resolucion !== 'string' || !resolucion.trim()) {
+        return res.status(400).json({ error: 'Describe cómo se resolvió la incidencia' });
+    }
+    try {
+        const resultado = await pool.query(
+            `UPDATE incidencia
+             SET estado = 'RESUELTA',
+                 resolucion = $1,
+                 fecha_resolucion = CURRENT_TIMESTAMP
+             WHERE id_incidencia = $2
+               AND id_condominio = $3
+               AND estado = 'EN_PROCESO'
+             RETURNING *`,
+            [resolucion.trim(), Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(409).json({ error: 'La incidencia no existe o no está en proceso' });
+        }
+        return res.json({
+            mensaje: 'Incidencia resuelta correctamente',
+            incidencia: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al resolver incidencia:', error);
+        return res.status(500).json({ error: 'No se pudo resolver la incidencia' });
+    }
+});
+
+
+// ==========================================
+// VOTACIONES Y ASAMBLEAS - VALIDACIONES
+// ==========================================
+const idVAValido = (valor) => /^[1-9]\d*$/.test(String(valor)) && Number.isSafeInteger(Number(valor));
+const textoVAValido = (valor, maximo) => typeof valor === 'string' && valor.trim().length > 0 && valor.trim().length <= maximo;
+function fechaVAValida(valor) {
+    if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00-06:00$/.test(valor)) return null;
+    const fecha = new Date(valor);
+    if (Number.isNaN(fecha.getTime())) return null;
+    const partes = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Guatemala',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        hourCycle: 'h23'
+    }).formatToParts(fecha);
+    const obtener = (tipo) => partes.find((parte) => parte.type === tipo)?.value || '';
+    const normalizada = `${obtener('year')}-${obtener('month')}-${obtener('day')}T${obtener('hour').replace('24', '00')}:${obtener('minute')}:00-06:00`;
+    return normalizada === valor ? fecha : null;
+}
+// ==========================================
+// ASAMBLEAS - LISTAR
+// ==========================================
+app.get('/api/asambleas', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const resultado = await pool.query(
+            `SELECT a.*,
+                    EXISTS (
+                        SELECT 1 FROM votacion v
+                        WHERE v.id_asamblea = a.id_asamblea
+                          AND v.id_condominio = a.id_condominio
+                    ) AS tiene_actividad,
+                    (SELECT COUNT(*)::INTEGER
+                     FROM agenda_asamblea ag
+                     WHERE ag.id_asamblea = a.id_asamblea) AS total_agenda
+             FROM asamblea a
+             WHERE a.id_condominio = $1
+             ORDER BY a.fecha_asamblea DESC, a.id_asamblea DESC`,
+            [req.session.usuario.id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al listar asambleas:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar las asambleas' });
+    }
+});
+// ==========================================
+// ASAMBLEAS - REGISTRAR CON AGENDA
+// ==========================================
+app.post('/api/asambleas', requiereRol('ADMIN'), async (req, res) => {
+    const datos = req.body || {};
+    if (!textoVAValido(datos.titulo, 200)) return res.status(400).json({ error: 'Título de asamblea inválido' });
+    if (!['ORDINARIA', 'EXTRAORDINARIA'].includes(datos.tipo)) return res.status(400).json({ error: 'Tipo de asamblea inválido' });
+    if (!textoVAValido(datos.descripcion, 10000)) return res.status(400).json({ error: 'La descripción es obligatoria (máximo 10000 caracteres)' });
+    if (!textoVAValido(datos.ubicacion, 200)) return res.status(400).json({ error: 'Ubicación de asamblea inválida' });
+    const fecha = fechaVAValida(datos.fecha_asamblea);
+    if (!fecha) return res.status(400).json({ error: 'Fecha u hora de asamblea inválida' });
+    if (!Array.isArray(datos.agenda) || datos.agenda.length < 1 || datos.agenda.length > 100 ||
+        datos.agenda.some((punto) => !textoVAValido(punto, 250))) {
+        return res.status(400).json({ error: 'La agenda debe contener entre 1 y 100 puntos válidos' });
+    }
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    try {
+        await cliente.query('BEGIN');
+        const resultado = await cliente.query(
+            `INSERT INTO asamblea
+                (id_condominio, titulo, descripcion, tipo, fecha_asamblea, ubicacion)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             RETURNING *`,
+            [
+                req.session.usuario.id_condominio,
+                datos.titulo.trim(),
+                datos.descripcion.trim(),
+                datos.tipo,
+                fecha,
+                datos.ubicacion.trim()
+            ]
+        );
+        const asamblea = resultado.rows[0];
+        for (let i = 0; i < datos.agenda.length; i++) {
+            await cliente.query(
+                `INSERT INTO agenda_asamblea (id_asamblea, titulo, orden)
+                 VALUES ($1, $2, $3)`,
+                [asamblea.id_asamblea, datos.agenda[i].trim(), i + 1]
+            );
+        }
+        await cliente.query('COMMIT');
+        return res.status(201).json({ mensaje: 'Asamblea registrada correctamente', asamblea });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al registrar asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la asamblea' });
+    } finally {
+        cliente.release();
+    }
+});
+// ==========================================
+// ASAMBLEAS - ELIMINAR O CANCELAR
+// ==========================================
+app.delete('/api/asambleas/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) return res.status(400).json({ error: 'ID de asamblea inválido' });
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    try {
+        await cliente.query('BEGIN');
+        const resultado = await cliente.query(
+            `SELECT * FROM asamblea
+             WHERE id_asamblea = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asamblea no encontrada' });
+        }
+        const asamblea = resultado.rows[0];
+        if (['FINALIZADA', 'CANCELADA'].includes(asamblea.estado)) {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({ error: 'No se puede modificar una asamblea finalizada o cancelada' });
+        }
+        const vinculadas = await cliente.query(
+            `SELECT id_votacion, estado
+             FROM votacion
+             WHERE id_asamblea = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [asamblea.id_asamblea, req.session.usuario.id_condominio]
+        );
+        if (vinculadas.rows.length === 0) {
+            await cliente.query(
+                `DELETE FROM asamblea WHERE id_asamblea = $1 AND id_condominio = $2`,
+                [asamblea.id_asamblea, req.session.usuario.id_condominio]
+            );
+            await cliente.query('COMMIT');
+            return res.json({ mensaje: 'Asamblea eliminada correctamente', accion: 'ELIMINADA' });
+        }
+        const vigentes = vinculadas.rows.some((v) => !['FINALIZADA', 'CANCELADA'].includes(v.estado));
+        if (vigentes) {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'La asamblea tiene votaciones no cerradas. Finalízalas o cancélalas antes de cancelar la asamblea.'
+            });
+        }
+        await cliente.query(
+            `UPDATE asamblea SET estado = 'CANCELADA'
+             WHERE id_asamblea = $1 AND id_condominio = $2`,
+            [asamblea.id_asamblea, req.session.usuario.id_condominio]
+        );
+        await cliente.query('COMMIT');
+        return res.json({ mensaje: 'Asamblea cancelada correctamente', accion: 'CANCELADA' });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al eliminar o cancelar asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo procesar la asamblea' });
+    } finally {
+        cliente.release();
+    }
+});
+// ==========================================
+// VOTACIONES - LISTAR
+// ==========================================
+app.get('/api/votaciones', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const resultado = await pool.query(
+            `SELECT v.*,
+                    CASE
+                        WHEN v.estado = 'CANCELADA' THEN 'CANCELADA'
+                        WHEN v.estado = 'FINALIZADA' THEN 'FINALIZADA'
+                        WHEN v.fecha_cierre <= CURRENT_TIMESTAMP THEN 'FINALIZADA'
+                        WHEN v.fecha_inicio <= CURRENT_TIMESTAMP THEN 'ACTIVA'
+                        ELSE 'PROGRAMADA'
+                    END AS estado_actual,
+                    a.titulo AS asamblea_titulo,
+                    (SELECT COUNT(*)::INTEGER
+                     FROM voto vo
+                     WHERE vo.id_votacion = v.id_votacion
+                       AND vo.id_condominio = v.id_condominio) AS participantes,
+                    (SELECT COUNT(DISTINCT ap.id_apartamento)::INTEGER
+                     FROM apartamento ap
+                     WHERE ap.id_condominio = v.id_condominio
+                       AND EXISTS (
+                           SELECT 1
+                           FROM residente_apartamento ra
+                           JOIN residente r ON r.id_usuario = ra.id_residente
+                           JOIN usuario u ON u.id_usuario = r.id_usuario
+                           WHERE ra.id_apartamento = ap.id_apartamento
+                             AND u.id_condominio = v.id_condominio
+                             AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                             AND ra.fecha_ingreso <= CURRENT_DATE
+                             AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                       )) AS total_propiedades
+             FROM votacion v
+             LEFT JOIN asamblea a ON a.id_asamblea = v.id_asamblea
+                                  AND a.id_condominio = v.id_condominio
+             WHERE v.id_condominio = $1
+             ORDER BY v.fecha_creacion DESC, v.id_votacion DESC`,
+            [req.session.usuario.id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al listar votaciones:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar las votaciones' });
+    }
+});
+// ==========================================
+// VOTACIONES - REGISTRAR CON OPCIONES
+// ==========================================
+app.post('/api/votaciones', requiereRol('ADMIN'), async (req, res) => {
+    const datos = req.body || {};
+    if (!textoVAValido(datos.titulo, 200)) return res.status(400).json({ error: 'Título de votación inválido' });
+    if (!textoVAValido(datos.descripcion, 10000)) return res.status(400).json({ error: 'La descripción es obligatoria (máximo 10000 caracteres)' });
+    const inicio = fechaVAValida(datos.fecha_inicio);
+    const cierre = fechaVAValida(datos.fecha_cierre);
+    if (!inicio || !cierre || cierre.getTime() <= inicio.getTime()) {
+        return res.status(400).json({ error: 'Las fechas de votación no son válidas o el cierre no es posterior al inicio' });
+    }
+    if (!Array.isArray(datos.opciones) || datos.opciones.length < 2 || datos.opciones.length > 50 ||
+        datos.opciones.some((opcion) => !textoVAValido(opcion, 250))) {
+        return res.status(400).json({ error: 'La votación necesita entre 2 y 50 opciones válidas' });
+    }
+    const opcionesNormalizadas = datos.opciones.map((opcion) => opcion.trim());
+    if (new Set(opcionesNormalizadas.map((opcion) => opcion.toLocaleLowerCase('es-GT'))).size !== opcionesNormalizadas.length) {
+        return res.status(400).json({ error: 'Las opciones no pueden repetirse' });
+    }
+    const idAsamblea = datos.id_asamblea === null || datos.id_asamblea === undefined || datos.id_asamblea === '' ? null : Number(datos.id_asamblea);
+    if (idAsamblea !== null && !idVAValido(idAsamblea)) {
+        return res.status(400).json({ error: 'Asamblea asociada inválida' });
+    }
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    try {
+        await cliente.query('BEGIN');
+        if (idAsamblea !== null) {
+            const asamblea = await cliente.query(
+                `SELECT id_asamblea FROM asamblea
+                 WHERE id_asamblea = $1 AND id_condominio = $2
+                   AND estado NOT IN ('FINALIZADA', 'CANCELADA')
+                 FOR UPDATE`,
+                [idAsamblea, req.session.usuario.id_condominio]
+            );
+            if (asamblea.rows.length === 0) {
+                await cliente.query('ROLLBACK');
+                return res.status(400).json({ error: 'La asamblea asociada no existe o no permite nuevas votaciones' });
+            }
+        }
+        const resultado = await cliente.query(
+            `INSERT INTO votacion
+                (id_condominio, id_asamblea, titulo, descripcion, fecha_inicio, fecha_cierre, estado)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING *`,
+            [
+                req.session.usuario.id_condominio,
+                idAsamblea,
+                datos.titulo.trim(),
+                datos.descripcion.trim(),
+                inicio,
+                cierre,
+                cierre.getTime() <= Date.now() ? 'FINALIZADA' : inicio.getTime() <= Date.now() ? 'ACTIVA' : 'PROGRAMADA'
+            ]
+        );
+        const votacion = resultado.rows[0];
+        for (let i = 0; i < opcionesNormalizadas.length; i++) {
+            await cliente.query(
+                `INSERT INTO opcion_votacion (id_votacion, texto_opcion, orden)
+                 VALUES ($1, $2, $3)`,
+                [votacion.id_votacion, opcionesNormalizadas[i], i + 1]
+            );
+        }
+        await cliente.query('COMMIT');
+        return res.status(201).json({ mensaje: 'Votación registrada correctamente', votacion });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al registrar votación:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la votación' });
+    } finally {
+        cliente.release();
+    }
+});
+// ==========================================
+// VOTACIONES - ELIMINAR O CANCELAR
+// ==========================================
+app.delete('/api/votaciones/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) return res.status(400).json({ error: 'ID de votación inválido' });
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    try {
+        await cliente.query('BEGIN');
+        const resultado = await cliente.query(
+            `SELECT * FROM votacion
+             WHERE id_votacion = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            return res.status(404).json({ error: 'Votación no encontrada' });
+        }
+        const votacion = resultado.rows[0];
+        if (votacion.estado === 'CANCELADA' || votacion.estado === 'FINALIZADA' || new Date(votacion.fecha_cierre).getTime() <= Date.now()) {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({ error: 'No se puede modificar una votación finalizada o cancelada' });
+        }
+        const conteo = await cliente.query(
+            `SELECT COUNT(*)::INTEGER AS total
+             FROM voto WHERE id_votacion = $1 AND id_condominio = $2`,
+            [votacion.id_votacion, req.session.usuario.id_condominio]
+        );
+        if (conteo.rows[0].total === 0) {
+            await cliente.query(
+                `DELETE FROM opcion_votacion WHERE id_votacion = $1`,
+                [votacion.id_votacion]
+            );
+            await cliente.query(
+                `DELETE FROM votacion
+                 WHERE id_votacion = $1 AND id_condominio = $2`,
+                [votacion.id_votacion, req.session.usuario.id_condominio]
+            );
+            await cliente.query('COMMIT');
+            return res.json({ mensaje: 'Votación eliminada correctamente', accion: 'ELIMINADA' });
+        }
+        await cliente.query(
+            `UPDATE votacion SET estado = 'CANCELADA'
+             WHERE id_votacion = $1 AND id_condominio = $2`,
+            [votacion.id_votacion, req.session.usuario.id_condominio]
+        );
+        await cliente.query('COMMIT');
+        return res.json({ mensaje: 'Votación cancelada correctamente', accion: 'CANCELADA' });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al eliminar o cancelar votación:', error);
+        return res.status(500).json({ error: 'No se pudo procesar la votación' });
+    } finally {
+        cliente.release();
+    }
+});
+
+// ==========================================
+// ASAMBLEAS - DETALLE Y AGENDA
+// ==========================================
+app.get('/api/asambleas/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT *
+             FROM asamblea
+             WHERE id_asamblea = $1
+               AND id_condominio = $2`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Asamblea no encontrada' });
+        }
+        const agenda = await pool.query(
+            `SELECT id_agenda, titulo, orden
+             FROM agenda_asamblea
+             WHERE id_asamblea = $1
+             ORDER BY orden ASC, id_agenda ASC`,
+            [Number(req.params.id)]
+        );
+        return res.json({
+            asamblea: resultado.rows[0],
+            agenda: agenda.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar detalle de asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo consultar la asamblea' });
+    }
+});
+// ==========================================
+// ASAMBLEAS - INICIAR
+// ==========================================
+app.patch('/api/asambleas/:id/iniciar', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `UPDATE asamblea
+             SET estado = 'EN_CURSO'
+             WHERE id_asamblea = $1
+               AND id_condominio = $2
+               AND estado = 'PROGRAMADA'
+             RETURNING *`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(409).json({
+                error: 'La asamblea no existe o ya no está programada'
+            });
+        }
+        return res.json({
+            mensaje: 'Asamblea iniciada correctamente',
+            asamblea: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al iniciar asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo iniciar la asamblea' });
+    }
+});
+// ==========================================
+// ASAMBLEAS - FINALIZAR
+// ==========================================
+app.patch('/api/asambleas/:id/finalizar', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `UPDATE asamblea
+             SET estado = 'FINALIZADA'
+             WHERE id_asamblea = $1
+               AND id_condominio = $2
+               AND estado = 'EN_CURSO'
+             RETURNING *`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(409).json({
+                error: 'La asamblea no existe o no está en curso'
+            });
+        }
+        return res.json({
+            mensaje: 'Asamblea finalizada correctamente',
+            asamblea: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al finalizar asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo finalizar la asamblea' });
+    }
+});
+
+// ==========================================
+// ASAMBLEAS - EDITAR INFORMACIÓN Y AGENDA
+// ==========================================
+app.put('/api/asambleas/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    const datos = req.body || {};
+    if (!textoVAValido(datos.titulo, 200)) {
+        return res.status(400).json({ error: 'Título de asamblea inválido' });
+    }
+    if (!['ORDINARIA', 'EXTRAORDINARIA'].includes(datos.tipo)) {
+        return res.status(400).json({ error: 'Tipo de asamblea inválido' });
+    }
+    if (!textoVAValido(datos.descripcion, 10000)) {
+        return res.status(400).json({ error: 'Descripción de asamblea inválida' });
+    }
+    if (!textoVAValido(datos.ubicacion, 200)) {
+        return res.status(400).json({ error: 'Ubicación de asamblea inválida' });
+    }
+    const fecha = fechaVAValida(datos.fecha_asamblea);
+    if (!fecha) {
+        return res.status(400).json({ error: 'Fecha y hora de asamblea inválidas' });
+    }
+    if (!Array.isArray(datos.agenda) ||
+        datos.agenda.length < 1 ||
+        datos.agenda.length > 100 ||
+        datos.agenda.some((punto) => !textoVAValido(punto, 250))) {
+        return res.status(400).json({
+            error: 'La agenda debe contener entre 1 y 100 puntos válidos'
+        });
+    }
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) {
+        return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    }
+    try {
+        await cliente.query('BEGIN');
+        const actual = await cliente.query(
+            `SELECT id_asamblea, estado
+             FROM asamblea
+             WHERE id_asamblea = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [Number(req.params.id), req.session.usuario.id_condominio]
+        );
+        if (actual.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asamblea no encontrada' });
+        }
+        if (actual.rows[0].estado !== 'PROGRAMADA') {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'Solo pueden editarse las asambleas programadas'
+            });
+        }
+        const resultado = await cliente.query(
+            `UPDATE asamblea
+             SET titulo = $1,
+                 tipo = $2,
+                 descripcion = $3,
+                 fecha_asamblea = $4,
+                 ubicacion = $5
+             WHERE id_asamblea = $6 AND id_condominio = $7
+             RETURNING *`,
+            [
+                datos.titulo.trim(),
+                datos.tipo,
+                datos.descripcion.trim(),
+                fecha,
+                datos.ubicacion.trim(),
+                Number(req.params.id),
+                req.session.usuario.id_condominio
+            ]
+        );
+        await cliente.query(
+            `DELETE FROM agenda_asamblea WHERE id_asamblea = $1`,
+            [Number(req.params.id)]
+        );
+        for (let i = 0; i < datos.agenda.length; i++) {
+            await cliente.query(
+                `INSERT INTO agenda_asamblea (id_asamblea, titulo, orden)
+                 VALUES ($1, $2, $3)`,
+                [Number(req.params.id), datos.agenda[i].trim(), i + 1]
+            );
+        }
+        await cliente.query('COMMIT');
+        return res.json({
+            mensaje: 'Asamblea actualizada correctamente',
+            asamblea: resultado.rows[0]
+        });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al editar asamblea:', error);
+        return res.status(500).json({ error: 'No se pudo actualizar la asamblea' });
+    } finally {
+        cliente.release();
+    }
+});
+
+// ==========================================
+// ASAMBLEAS - CONSULTAR ASISTENCIA
+// ==========================================
+app.get('/api/asambleas/:id/asistencia', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    const idCondominio = req.session.usuario.id_condominio;
+    try {
+        const asamblea = await pool.query(
+            `SELECT id_asamblea, titulo, estado
+             FROM asamblea
+             WHERE id_asamblea = $1 AND id_condominio = $2`,
+            [Number(req.params.id), idCondominio]
+        );
+        if (asamblea.rows.length === 0) {
+            return res.status(404).json({ error: 'Asamblea no encontrada' });
+        }
+        const propiedades = await pool.query(
+            `SELECT
+                ap.id_apartamento,
+                ap.numero_identificador,
+                ap.torre_bloque,
+                ap.tipo_propiedad,
+                COALESCE(
+                    (
+                        SELECT STRING_AGG(
+                            DISTINCT CONCAT_WS(' ', u.nombre, u.apellido),
+                            ', '
+                        )
+                        FROM residente_apartamento ra
+                        JOIN usuario u ON u.id_usuario = ra.id_residente
+                        WHERE ra.id_apartamento = ap.id_apartamento
+                          AND u.id_condominio = ap.id_condominio
+                          AND ra.fecha_ingreso <= CURRENT_DATE
+                          AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                    ),
+                    'Sin residente asignado'
+                ) AS residente,
+                EXISTS (
+                    SELECT 1
+                    FROM asistencia_asamblea aa
+                    WHERE aa.id_asamblea = $1
+                      AND aa.id_condominio = $2
+                      AND aa.id_apartamento = ap.id_apartamento
+                ) AS presente
+             FROM apartamento ap
+             WHERE ap.id_condominio = $2
+             ORDER BY ap.torre_bloque NULLS LAST,
+                      ap.numero_identificador,
+                      ap.id_apartamento`,
+            [Number(req.params.id), idCondominio]
+        );
+        const total = propiedades.rows.length;
+        const presentes = propiedades.rows.filter((p) => p.presente).length;
+        return res.json({
+            asamblea: asamblea.rows[0],
+            propiedades: propiedades.rows,
+            resumen: {
+                convocadas: total,
+                presentes,
+                ausentes: total - presentes,
+                participacion: total > 0 ? Math.round((presentes / total) * 100) : 0
+            }
+        });
+    } catch (error) {
+        console.error('Error al consultar asistencia:', error);
+        return res.status(500).json({ error: 'No se pudo consultar la asistencia' });
+    }
+});
+
+// ==========================================
+// ASAMBLEAS - GUARDAR ASISTENCIA
+// ==========================================
+app.put('/api/asambleas/:id/asistencia', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de asamblea inválido' });
+    }
+    const idCondominio = req.session.usuario.id_condominio;
+    const ids = req.body?.propiedades_presentes;
+    if (!Array.isArray(ids) ||
+        ids.length > 10000 ||
+        ids.some((id) => !idVAValido(id)) ||
+        new Set(ids.map(Number)).size !== ids.length) {
+        return res.status(400).json({ error: 'Lista de propiedades presentes inválida' });
+    }
+    const idsNumericos = ids.map(Number);
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) {
+        return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    }
+    try {
+        await cliente.query('BEGIN');
+        const asamblea = await cliente.query(
+            `SELECT id_asamblea, estado
+             FROM asamblea
+             WHERE id_asamblea = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [Number(req.params.id), idCondominio]
+        );
+        if (asamblea.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asamblea no encontrada' });
+        }
+        if (asamblea.rows[0].estado !== 'EN_CURSO') {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'La asistencia solo puede modificarse mientras la asamblea está en curso'
+            });
+        }
+        const validacion = await cliente.query(
+            `SELECT COUNT(*)::INTEGER AS total
+             FROM apartamento
+             WHERE id_condominio = $1
+               AND id_apartamento = ANY($2::INTEGER[])`,
+            [idCondominio, idsNumericos]
+        );
+        if (validacion.rows[0].total !== idsNumericos.length) {
+            await cliente.query('ROLLBACK');
+            return res.status(400).json({
+                error: 'Una o más propiedades no pertenecen al condominio'
+            });
+        }
+        await cliente.query(
+            `DELETE FROM asistencia_asamblea
+             WHERE id_asamblea = $1 AND id_condominio = $2`,
+            [Number(req.params.id), idCondominio]
+        );
+        if (idsNumericos.length > 0) {
+            await cliente.query(
+                `INSERT INTO asistencia_asamblea
+                    (id_asamblea, id_condominio, id_apartamento)
+                 SELECT $1, $2, UNNEST($3::INTEGER[])`,
+                [Number(req.params.id), idCondominio, idsNumericos]
+            );
+        }
+        await cliente.query('COMMIT');
+        return res.json({
+            mensaje: 'Asistencia guardada correctamente',
+            resumen: {
+                presentes: idsNumericos.length
+            }
+        });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al guardar asistencia:', error);
+        return res.status(500).json({ error: 'No se pudo guardar la asistencia' });
+    } finally {
+        cliente.release();
+    }
+});
+
+// ==========================================
+// VOTACIONES - CONSULTAR DETALLE
+// ==========================================
+app.get('/api/votaciones/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({
+            error: 'ID de votación inválido'
+        });
+    }
+    const idVotacion = Number(req.params.id);
+    const idCondominio = req.session.usuario.id_condominio;
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                v.*,
+                a.titulo AS asamblea_titulo,
+                CASE
+                    WHEN v.estado IN ('CANCELADA', 'FINALIZADA')
+                        THEN v.estado
+                    WHEN CURRENT_TIMESTAMP < v.fecha_inicio
+                        THEN 'PROGRAMADA'
+                    WHEN CURRENT_TIMESTAMP >= v.fecha_cierre
+                        THEN 'FINALIZADA'
+                    ELSE 'ACTIVA'
+                END AS estado_actual,
+                (
+                    SELECT COUNT(*)::INTEGER
+                    FROM voto vo
+                    WHERE vo.id_votacion = v.id_votacion
+                      AND vo.id_condominio = v.id_condominio
+                ) AS participantes,
+                (
+                    SELECT COUNT(DISTINCT ap.id_apartamento)::INTEGER
+                    FROM apartamento ap
+                    WHERE ap.id_condominio = v.id_condominio
+                      AND EXISTS (
+                          SELECT 1
+                          FROM residente_apartamento ra
+                          JOIN residente r
+                            ON r.id_usuario = ra.id_residente
+                          JOIN usuario u
+                            ON u.id_usuario = r.id_usuario
+                          WHERE ra.id_apartamento = ap.id_apartamento
+                            AND u.id_condominio = v.id_condominio
+                            AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                            AND ra.fecha_ingreso <= CURRENT_DATE
+                            AND (
+                                ra.fecha_salida IS NULL
+                                OR ra.fecha_salida > CURRENT_DATE
+                            )
+                      )
+                ) AS total_propiedades
+             FROM votacion v
+             LEFT JOIN asamblea a
+                ON a.id_asamblea = v.id_asamblea
+               AND a.id_condominio = v.id_condominio
+             WHERE v.id_votacion = $1
+               AND v.id_condominio = $2`,
+            [idVotacion, idCondominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Votación no encontrada'
+            });
+        }
+        const opciones = await pool.query(
+            `SELECT
+                ov.id_opcion,
+                ov.texto_opcion,
+                ov.orden
+             FROM opcion_votacion ov
+             JOIN votacion v
+               ON v.id_votacion = ov.id_votacion
+             WHERE ov.id_votacion = $1
+               AND v.id_condominio = $2
+             ORDER BY ov.orden ASC, ov.id_opcion ASC`,
+            [idVotacion, idCondominio]
+        );
+        return res.json({
+            votacion: resultado.rows[0],
+            opciones: opciones.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar detalle de votación:', error);
+        return res.status(500).json({
+            error: 'No se pudo consultar el detalle de la votación'
+        });
+    }
+});
+
+// ==========================================
+// VOTACIONES - EDITAR INFORMACIÓN Y OPCIONES
+// ==========================================
+app.put('/api/votaciones/:id', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de votación inválido' });
+    }
+    const datos = req.body || {};
+    if (!textoVAValido(datos.titulo, 200)) {
+        return res.status(400).json({ error: 'Título de votación inválido' });
+    }
+    if (!textoVAValido(datos.descripcion, 10000)) {
+        return res.status(400).json({ error: 'Descripción de votación inválida' });
+    }
+    if (!Array.isArray(datos.opciones) ||
+        datos.opciones.length < 2 ||
+        datos.opciones.length > 50 ||
+        datos.opciones.some((opcion) => !textoVAValido(opcion, 250))) {
+        return res.status(400).json({ error: 'La votación debe tener entre 2 y 50 opciones válidas' });
+    }
+    const opciones = datos.opciones.map((opcion) => opcion.trim());
+    if (new Set(opciones.map((opcion) => opcion.toLocaleLowerCase('es'))).size !== opciones.length) {
+        return res.status(400).json({ error: 'No se permiten opciones repetidas' });
+    }
+    const inicio = fechaVAValida(datos.fecha_inicio);
+    const cierre = fechaVAValida(datos.fecha_cierre);
+    if (!inicio || !cierre || new Date(cierre) <= new Date(inicio)) {
+        return res.status(400).json({ error: 'Las fechas de la votación no son válidas' });
+    }
+    const idAsamblea = datos.id_asamblea === null ? null : Number(datos.id_asamblea);
+    if (idAsamblea !== null && !idVAValido(idAsamblea)) {
+        return res.status(400).json({ error: 'Asamblea asociada inválida' });
+    }
+    const idCondominio = req.session.usuario.id_condominio;
+    const idVotacion = Number(req.params.id);
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) {
+        return res.status(500).json({ error: 'No se pudo conectar con la base de datos' });
+    }
+    try {
+        await cliente.query('BEGIN');
+        const actual = await cliente.query(
+            `SELECT id_votacion, estado, fecha_inicio, fecha_cierre
+             FROM votacion
+             WHERE id_votacion = $1 AND id_condominio = $2
+             FOR UPDATE`,
+            [idVotacion, idCondominio]
+        );
+        if (actual.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            return res.status(404).json({ error: 'Votación no encontrada' });
+        }
+        if (actual.rows[0].estado !== 'PROGRAMADA' ||
+            new Date(actual.rows[0].fecha_inicio) <= new Date()) {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'Solo pueden editarse las votaciones programadas que todavía no han iniciado'
+            });
+        }
+        const votos = await cliente.query(
+            `SELECT EXISTS (
+                SELECT 1 FROM voto
+                WHERE id_votacion = $1 AND id_condominio = $2
+             ) AS tiene_votos`,
+            [idVotacion, idCondominio]
+        );
+        if (votos.rows[0].tiene_votos) {
+            await cliente.query('ROLLBACK');
+            return res.status(409).json({
+                error: 'No puede editarse una votación que ya tiene votos registrados'
+            });
+        }
+        if (new Date(inicio) <= new Date()) {
+            await cliente.query('ROLLBACK');
+            return res.status(400).json({
+                error: 'La nueva fecha de inicio debe ser posterior a la fecha actual'
+            });
+        }
+        if (idAsamblea !== null) {
+            const asociada = await cliente.query(
+                `SELECT id_asamblea
+                 FROM asamblea
+                 WHERE id_asamblea = $1
+                   AND id_condominio = $2
+                   AND estado IN ('PROGRAMADA', 'EN_CURSO')`,
+                [idAsamblea, idCondominio]
+            );
+            if (asociada.rows.length === 0) {
+                await cliente.query('ROLLBACK');
+                return res.status(400).json({
+                    error: 'La asamblea seleccionada no existe o ya está finalizada'
+                });
+            }
+        }
+        const resultado = await cliente.query(
+            `UPDATE votacion
+             SET titulo = $1,
+                 descripcion = $2,
+                 id_asamblea = $3,
+                 fecha_inicio = $4,
+                 fecha_cierre = $5
+             WHERE id_votacion = $6 AND id_condominio = $7
+             RETURNING *`,
+            [
+                datos.titulo.trim(),
+                datos.descripcion.trim(),
+                idAsamblea,
+                inicio,
+                cierre,
+                idVotacion,
+                idCondominio
+            ]
+        );
+        await cliente.query(
+            `DELETE FROM opcion_votacion
+             WHERE id_votacion = $1`,
+            [idVotacion]
+        );
+        for (let i = 0; i < opciones.length; i++) {
+            await cliente.query(
+                `INSERT INTO opcion_votacion (id_votacion, texto_opcion, orden)
+                 VALUES ($1, $2, $3)`,
+                [idVotacion, opciones[i], i + 1]
+            );
+        }
+        await cliente.query('COMMIT');
+        return res.json({
+            mensaje: 'Votación actualizada correctamente',
+            votacion: resultado.rows[0]
+        });
+    } catch (error) {
+        await cliente.query('ROLLBACK').catch(() => {});
+        console.error('Error al editar votación:', error);
+        return res.status(500).json({ error: 'No se pudo actualizar la votación' });
+    } finally {
+        cliente.release();
+    }
+});
+
+// ==========================================
+// VOTACIONES - RESULTADOS Y PARTICIPACIÓN
+// ==========================================
+app.get('/api/votaciones/:id/resultados', requiereRol('ADMIN'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({
+            error: 'ID de votación inválido'
+        });
+    }
+    const idVotacion = Number(req.params.id);
+    const idCondominio = req.session.usuario.id_condominio;
+    try {
+        const votacion = await pool.query(
+            `SELECT
+                v.id_votacion,
+                v.titulo,
+                v.descripcion,
+                v.fecha_inicio,
+                v.fecha_cierre,
+                CASE
+                    WHEN v.estado IN ('CANCELADA', 'FINALIZADA')
+                        THEN v.estado
+                    WHEN CURRENT_TIMESTAMP < v.fecha_inicio
+                        THEN 'PROGRAMADA'
+                    WHEN CURRENT_TIMESTAMP >= v.fecha_cierre
+                        THEN 'FINALIZADA'
+                    ELSE 'ACTIVA'
+                END AS estado_actual
+             FROM votacion v
+             WHERE v.id_votacion = $1
+               AND v.id_condominio = $2`,
+            [idVotacion, idCondominio]
+        );
+        if (votacion.rows.length === 0) {
+            return res.status(404).json({
+                error: 'Votación no encontrada'
+            });
+        }
+        const opciones = await pool.query(
+            `SELECT
+                ov.id_opcion,
+                ov.texto_opcion,
+                ov.orden,
+                COUNT(vo.id_voto)::INTEGER AS votos
+             FROM opcion_votacion ov
+             LEFT JOIN voto vo
+                ON vo.id_opcion = ov.id_opcion
+               AND vo.id_votacion = ov.id_votacion
+               AND vo.id_condominio = $2
+             WHERE ov.id_votacion = $1
+             GROUP BY ov.id_opcion, ov.texto_opcion, ov.orden
+             ORDER BY ov.orden, ov.id_opcion`,
+            [idVotacion, idCondominio]
+        );
+        const participacion = await pool.query(
+            `SELECT COUNT(DISTINCT vo.id_apartamento)::INTEGER AS total
+             FROM voto vo
+             WHERE vo.id_votacion = $1
+               AND vo.id_condominio = $2`,
+            [idVotacion, idCondominio]
+        );
+        const convocadas = await pool.query(
+            `SELECT COUNT(DISTINCT ap.id_apartamento)::INTEGER AS total
+             FROM apartamento ap
+             WHERE ap.id_condominio = $1
+               AND EXISTS (
+                   SELECT 1
+                   FROM residente_apartamento ra
+                   JOIN residente r
+                     ON r.id_usuario = ra.id_residente
+                   WHERE ra.id_apartamento = ap.id_apartamento
+                     AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                     AND ra.fecha_ingreso <= CURRENT_DATE
+                     AND (
+                         ra.fecha_salida IS NULL
+                         OR ra.fecha_salida > CURRENT_DATE
+                     )
+               )`,
+            [idCondominio]
+        );
+        const totalVotos = participacion.rows[0].total;
+        const totalConvocadas = convocadas.rows[0].total;
+        const resultados = opciones.rows.map((opcion) => ({
+            ...opcion,
+            porcentaje: totalVotos > 0
+                ? Math.round((opcion.votos / totalVotos) * 10000) / 100
+                : 0
+        }));
+        return res.json({
+            votacion: votacion.rows[0],
+            resumen: {
+                convocadas: totalConvocadas,
+                participantes: totalVotos,
+                pendientes: Math.max(0, totalConvocadas - totalVotos),
+                participacion: totalConvocadas > 0
+                    ? Math.round((totalVotos / totalConvocadas) * 100)
+                    : 0
+            },
+            resultados
+        });
+    } catch (error) {
+        console.error('Error al consultar resultados:', error);
+        return res.status(500).json({
+            error: 'No se pudieron consultar los resultados'
+        });
+    }
+});
+
+// ==========================================
+// VOTACIONES - REGISTRAR VOTO DE RESIDENTE
+// ==========================================
+app.post('/api/votaciones/:id/votar', requiereRol('RESIDENTE'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({
+            error: 'ID de votación inválido'
+        });
+    }
+    const idVotacion = Number(req.params.id);
+    const idCondominio = req.session.usuario.id_condominio;
+    const idUsuario = req.session.usuario.id_usuario;
+    const { id_apartamento, id_opcion } = req.body || {};
+    if (!idVAValido(id_apartamento) || !idVAValido(id_opcion)) {
+        return res.status(400).json({
+            error: 'Propiedad u opción de voto inválida'
+        });
+    }
+    const idApartamento = Number(id_apartamento);
+    const idOpcion = Number(id_opcion);
+    const cliente = await pool.connect().catch(() => null);
+    if (!cliente) {
+        return res.status(500).json({
+            error: 'No se pudo conectar con la base de datos'
+        });
+    }
+    let transaccionIniciada = false;
+    try {
+        await cliente.query('BEGIN');
+        transaccionIniciada = true;
+        // Verificar la votación y bloquearla durante el registro.
+        const votacion = await cliente.query(
+            `SELECT id_votacion, estado, fecha_inicio, fecha_cierre
+             FROM votacion
+             WHERE id_votacion = $1
+               AND id_condominio = $2
+             FOR UPDATE`,
+            [idVotacion, idCondominio]
+        );
+        if (votacion.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            transaccionIniciada = false;
+            return res.status(404).json({
+                error: 'Votación no encontrada'
+            });
+        }
+        const actual = votacion.rows[0];
+        const ahora = new Date();
+        if (
+            actual.estado === 'CANCELADA' ||
+            actual.estado === 'FINALIZADA' ||
+            ahora < new Date(actual.fecha_inicio) ||
+            ahora >= new Date(actual.fecha_cierre)
+        ) {
+            await cliente.query('ROLLBACK');
+            transaccionIniciada = false;
+            return res.status(409).json({
+                error: 'La votación no está activa'
+            });
+        }
+        // Verificar que el residente esté activo y autorizado
+        // sobre la propiedad dentro del mismo condominio.
+        const autorizado = await cliente.query(
+            `SELECT 1
+             FROM residente r
+             JOIN usuario u
+               ON u.id_usuario = r.id_usuario
+             JOIN residente_apartamento ra
+               ON ra.id_residente = r.id_usuario
+             JOIN apartamento ap
+               ON ap.id_apartamento = ra.id_apartamento
+             WHERE r.id_usuario = $1
+               AND u.id_condominio = $2
+               AND ap.id_condominio = $2
+               AND ap.id_apartamento = $3
+               AND u.estado = 'ACTIVO'
+               AND u.rol_usuario = 'RESIDENTE'
+               AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (
+                   ra.fecha_salida IS NULL
+                   OR ra.fecha_salida > CURRENT_DATE
+               )
+             LIMIT 1`,
+            [idUsuario, idCondominio, idApartamento]
+        );
+        if (autorizado.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            transaccionIniciada = false;
+            return res.status(403).json({
+                error: 'No tienes autorización para votar por esta propiedad'
+            });
+        }
+        // Verificar que la opción corresponda a la votación.
+        const opcion = await cliente.query(
+            `SELECT id_opcion
+             FROM opcion_votacion
+             WHERE id_votacion = $1
+               AND id_opcion = $2`,
+            [idVotacion, idOpcion]
+        );
+        if (opcion.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            transaccionIniciada = false;
+            return res.status(400).json({
+                error: 'La opción seleccionada no pertenece a esta votación'
+            });
+        }
+        // Registrar el voto sin sobrescribir uno existente.
+        // La restricción UNIQUE de la tabla voto protege
+        // contra votos duplicados, incluso con peticiones simultáneas.
+        const resultado = await cliente.query(
+            `INSERT INTO voto
+                (id_condominio, id_votacion, id_opcion, id_apartamento)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id_votacion, id_apartamento)
+             DO NOTHING
+             RETURNING id_voto, fecha_voto`,
+            [idCondominio, idVotacion, idOpcion, idApartamento]
+        );
+        if (resultado.rows.length === 0) {
+            await cliente.query('ROLLBACK');
+            transaccionIniciada = false;
+            return res.status(409).json({
+                error: 'Esta propiedad ya participó en la votación'
+            });
+        }
+        await cliente.query('COMMIT');
+        transaccionIniciada = false;
+        return res.status(201).json({
+            mensaje: 'Voto registrado correctamente',
+            id_votacion: idVotacion,
+            id_apartamento: idApartamento,
+            fecha_voto: resultado.rows[0].fecha_voto
+        });
+    } catch (error) {
+        if (transaccionIniciada) {
+            await cliente.query('ROLLBACK').catch(() => {});
+        }
+        console.error('Error al registrar voto:', error);
+        return res.status(500).json({
+            error: 'No se pudo registrar el voto'
+        });
+    } finally {
+        cliente.release();
+    }
+});
+
+
+// ==========================================
+// REPORTES - REPORTE FINANCIERO
+// ==========================================
+app.get('/api/reportes/financiero', requiereRol('ADMIN'), async (req, res) => {
+    const idCondominio = req.session.usuario.id_condominio;
+    const { inicio, fin } = req.query;
+    if (
+        typeof inicio !== 'string' ||
+        typeof fin !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(inicio) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(fin) ||
+        !Number.isFinite(Date.parse(`${inicio}T00:00:00Z`)) ||
+        !Number.isFinite(Date.parse(`${fin}T00:00:00Z`)) ||
+        inicio > fin
+    ) {
+        return res.status(400).json({
+            error: 'El rango de fechas es inválido'
+        });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                ec.id_transaccion AS id,
+                ap.numero_identificador,
+                ap.torre_bloque,
+                ap.tipo_propiedad,
+                ec.concepto,
+                ec.tipo_cargo,
+                ec.estado_pago,
+                ec.fecha_emision,
+                ec.fecha_vencimiento,
+                ec.monto::NUMERIC AS monto,
+                COALESCE(pagos.total_pagado, 0)::NUMERIC AS pagado,
+                GREATEST(
+                    ec.monto - COALESCE(pagos.total_pagado, 0),
+                    0
+                )::NUMERIC AS pendiente,
+                COALESCE(residentes.nombres, 'Sin residente asignado') AS residente
+             FROM estado_cuenta ec
+             JOIN apartamento ap
+               ON ap.id_apartamento = ec.id_apartamento
+             LEFT JOIN LATERAL (
+                 SELECT SUM(p.monto) AS total_pagado
+                 FROM pago p
+                 WHERE p.id_transaccion = ec.id_transaccion
+             ) pagos ON TRUE
+             LEFT JOIN LATERAL (
+                 SELECT STRING_AGG(
+                     DISTINCT CONCAT_WS(' ', u.nombre, u.apellido),
+                     ', '
+                 ) AS nombres
+                 FROM residente_apartamento ra
+                 JOIN usuario u
+                   ON u.id_usuario = ra.id_residente
+                 WHERE ra.id_apartamento = ap.id_apartamento
+                   AND u.id_condominio = ap.id_condominio
+                   AND ra.fecha_ingreso <= CURRENT_DATE
+                   AND (
+                       ra.fecha_salida IS NULL
+                       OR ra.fecha_salida > CURRENT_DATE
+                   )
+             ) residentes ON TRUE
+             WHERE ap.id_condominio = $1
+               AND ec.fecha_emision >= $2::DATE
+               AND ec.fecha_emision <= $3::DATE
+             ORDER BY ec.fecha_emision DESC, ec.id_transaccion DESC`,
+            [idCondominio, inicio, fin]
+        );
+        const movimientos = resultado.rows.map((fila) => {
+            const monto = Number(fila.monto);
+            const pagado = Number(fila.pagado);
+            const pendiente = Number(fila.pendiente);
+            const propiedad = [
+                fila.torre_bloque,
+                fila.numero_identificador
+            ].filter(Boolean).join('-');
+            return {
+                id: fila.id,
+                property: propiedad,
+                resident: fila.residente,
+                concept: fila.concepto,
+                amount: monto,
+                paid: pagado,
+                pending: pendiente,
+                status: pendiente <= 0 ? 'Pagado' : 'Pendiente',
+                date: fila.fecha_emision,
+                type: fila.tipo_cargo,
+                dueDate: fila.fecha_vencimiento
+            };
+        });
+        const resumen = movimientos.reduce((acumulado, movimiento) => {
+            acumulado.totalBilled += movimiento.amount;
+            acumulado.totalPaid += movimiento.paid;
+            acumulado.totalPending += movimiento.pending;
+            if (
+                String(movimiento.type).toUpperCase().includes('MULTA')
+            ) {
+                acumulado.totalFines += movimiento.amount;
+            }
+            return acumulado;
+        }, {
+            totalBilled: 0,
+            totalPaid: 0,
+            totalPending: 0,
+            totalFines: 0
+        });
+        return res.json({
+            periodo: { inicio, fin },
+            resumen,
+            movimientos
+        });
+    } catch (error) {
+        console.error('Error al consultar reporte financiero:', error);
+        return res.status(500).json({
+            error: 'No se pudo generar el reporte financiero'
+        });
+    }
+});
+
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
