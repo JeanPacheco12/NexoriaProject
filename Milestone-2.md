@@ -64,8 +64,9 @@ Para la presentación final del proyecto, la arquitectura integra **7 servicios 
 
 ## Diagrama de Arquitectura (Milestone 2 Actualizado)
 
-```mermaid
+
 flowchart TD
+
     subgraph Client["Cliente / Interfaz"]
         A["Navegador Web / Cliente API"]
     end
@@ -87,3 +88,15 @@ flowchart TD
     B -->|Conexión de Datos SSL| C
     B -->|Gestión de Archivos| S
     B -.->|Métricas y Logs| M
+=======
+    A["Aplicación NEXORIA Web / Móvil"] -->|HTTPS REST| B["Cloud Run - Backend Node.js"]
+    B -->|Consultas SQL| C[("Cloud SQL PostgreSQL")]
+    B -->|API de objetos| D["Cloud Storage"]
+    B -->|API de IA| E["Vertex AI - Gemini"]
+    I["Cloud IAM - Cuenta de servicio"] -.->|Autoriza acceso| B
+    GH["GitHub"] -->|Push / Trigger| CB["Cloud Build"]
+    CB -->|Publica imagen| AR["Artifact Registry"]
+    CB -->|Despliega revisión| B
+    AR -.->|Imagen del contenedor| B
+    B -.->|Telemetría| M["Cloud Monitoring"]
+
