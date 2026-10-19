@@ -62,41 +62,35 @@ Para la presentación final del proyecto, la arquitectura integra **7 servicios 
 
 ---
 
+
+
 ## Diagrama de Arquitectura (Milestone 2 Actualizado)
 
-
+```mermaid
 flowchart TD
-
-    subgraph Client["Cliente / Interfaz"]
-        A["Navegador Web / Cliente API"]
+    subgraph CLIENTE["Cliente / Interfaces de NEXORIA"]
+        A["Aplicación Web y Móvil / Cliente API"]
     end
-
-    subgraph CI_CD["Canal de CI/CD"]
+    subgraph PIPELINE["Canal de CI/CD"]
         GH["GitHub Repository"] -->|Push / Trigger| CB["GCP Cloud Build"]
-        CB -->|Push de Imagen| AR["Artifact Registry (gcr.io)"]
-        AR -->|Despliegue Automático| B
+        CB -->|Publica imagen Docker| AR["Artifact Registry"]
     end
-
-    subgraph GCP["Google Cloud Platform (GCP)"]
-        B["Backend Node.js (GCP Cloud Run)"]
-        C[("Cloud SQL (PostgreSQL)")]
-        S["Google Cloud Storage"]
-        M["Cloud Monitoring & Alertas"]
+    subgraph GCP["Google Cloud Platform"]
+        B["Backend Node.js / Cloud Run"]
+        C[("Cloud SQL / PostgreSQL")]
+        S["Cloud Storage / Documentos"]
+        V["Vertex AI / Gemini - Pendiente de implementar"]
+        IAM["Cloud IAM / Cuenta de servicio"]
+        M["Cloud Monitoring / Alertas"]
     end
-
-    A -->|Peticiones HTTP / REST| B
-    B -->|Conexión de Datos SSL| C
-    B -->|Gestión de Archivos| S
-    B -.->|Métricas y Logs| M
-=======
-    A["Aplicación NEXORIA Web / Móvil"] -->|HTTPS REST| B["Cloud Run - Backend Node.js"]
-    B -->|Consultas SQL| C[("Cloud SQL PostgreSQL")]
-    B -->|API de objetos| D["Cloud Storage"]
-    B -->|API de IA| E["Vertex AI - Gemini"]
-    I["Cloud IAM - Cuenta de servicio"] -.->|Autoriza acceso| B
-    GH["GitHub"] -->|Push / Trigger| CB["Cloud Build"]
-    CB -->|Publica imagen| AR["Artifact Registry"]
-    CB -->|Despliega revisión| B
+    A -->|HTTPS / API REST| B
+    CB -->|Despliega nueva revisión| B
     AR -.->|Imagen del contenedor| B
-    B -.->|Telemetría| M["Cloud Monitoring"]
+    B -->|Consultas PostgreSQL| C
+    B -->|Gestión de archivos| S
+    B -.->|Integración futura de IA| V
+    IAM -.->|Identidad y permisos| B
+    B -.->|Métricas y registros| M
+```
 
+Nota: Artifact Registry forma parte del flujo CI/CD. Vertex AI es una integración planificada y todavía no está implementada.
