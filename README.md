@@ -37,4 +37,4 @@ Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/bui
 
 ## Comentario de Prueba para CI/CD
 
-Prueba para CI/CD
+Prueba para CI/CD 2.0
