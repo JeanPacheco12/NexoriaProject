@@ -1,65 +1,89 @@
-# Milestone 2: Arquitectura y Despliegue Inicial - Nexoria Project
+# Milestone 2: Arquitectura y Despliegue Inicial — Nexoria Project
 
 ## 1. Información General del Proyecto
-* **Nombre del Proyecto:** `Nexoria-project` (ID: `nexoria-project-511405`)
-* **Organización:** `rundoit1-org`
-* **Proveedor Cloud:** Google Cloud Platform (GCP)
-* **Descripción:** Aplicación web tipo SaaS e infraestructura escalable en la nube, cumpliendo con los estándares del curso de Cloud Computing.
+- **Nombre del Proyecto:** `Nexoria-project` (ID del proyecto GCP: `nexoria-project-511405`)
+- **Organización:** `rundoit1-org`
+- **Proveedor Cloud:** Google Cloud Platform (GCP)
+- **Descripción:** Aplicación web tipo SaaS y plataforma escalable de gestión residencial en la nube, cumpliendo con los estándares de arquitectura y despliegue del curso de Cloud Computing.
 
 ---
 
 ## 2. Configuración de Cuenta y Facturación
-* **Cuenta de Facturación Asociada:** `Nexoria-facturacion` (Estado: Activo).
-* **Gestión de Costos y Seguridad:** Se aplicó un pago manual de $30.00 USD como crédito prepagado en la cuenta, garantizando que los recursos operen bajo un esquema financiero controlado y protegiendo el método de pago principal contra cargos imprevistos.
-* **Optimización Económica:** Las instancias de servicios se han configurado bajo perfiles de desarrollo y zona única para asegurar el uso eficiente del saldo prepagado.
+- **Cuenta de Facturación Asociada:** `Nexoria-facturacion` (Estado: Activo).
+- **Gestión de Costos y Seguridad:** Se aplicó un esquema de control financiero preventivo y fondeo de créditos para garantizar la operación continua de los servicios sin riesgos de cargos imprevistos en métodos de pago principales.
+- **Optimización Económica:** Los recursos se han dimensionado bajo perfiles de desarrollo y zona única para asegurar la eficiencia del presupuesto asignado al proyecto académico.
 
 ---
 
-## 3. Servicios Desplegados (Cumplimiento del M2)
-Para este paso, se han implementado y verificado exitosamente los dos primeros servicios obligatorios de nuestro sistema web:
+## 3. Servicios Desplegados y Verificados (Hitos M2 y Fase Actual)
+A la fecha, el equipo ha implementado y validado exitosamente el núcleo de la infraestructura y el pipeline de entrega continua en la nube:
 
-### Servicio 1: Compute - GCP Cloud Run (`nexoria-backend`)
-* **Tipo:** Computación sin servidor (*Serverless*).
-* **Rol:** Ejecución del backend de la aplicación y atención de peticiones HTTP en tiempo real.
-* **Configuración:**
-  * Región: `europe-west1 (Bélgica)`
-  * Facturación: Basada en solicitudes (*Request-based*), optimizada para el nivel gratuito y consumo eficiente.
-  * Acceso: Público (permite invocaciones no autenticadas para validación externa).
-  * **Endpoint:** `https://nexoria-backend-670955609593.europe-west1.run.app`
+### Servicio 1: Compute — GCP Cloud Run (`nexoria-backend`)
+- **Tipo:** Computación sin servidor (*Serverless*).
+- **Rol:** Ejecución del backend de la aplicación (Node.js) y atención de peticiones HTTP en tiempo real.
+- **Configuración:**
+  - Región: `us`
+  - Facturación: Basada en solicitudes (*Request-based*), optimizada para consumo eficiente.
+  - Acceso: Público (permite invocaciones HTTP para validación e integración).
+  - **Endpoint Activo:** `https://nexoria-backend-670955609593.us.run.app`
 
-### Servicio 2: Database - GCP Cloud SQL (`nexoria-db`)
-* **Tipo:** Base de datos relacional administrada (PostgreSQL 18.6).
-* **Rol:** Almacenamiento persistente y seguro de los datos relacionales del proyecto.
-* **Configuración:**
-  * Motor: PostgreSQL
-  * Edición / Ajuste: Enterprise (Zona de pruebas / Desarrollo)
-  * Capacidad: 2 vCPU, 8 GB de RAM y 10 GB de almacenamiento SSD en Zona Única.
-  * Conectividad: IP pública e integración lista para el backend.
+### Servicio 2: Database — GCP Cloud SQL (`nexoria-db`)
+- **Tipo:** Base de datos relacional administrada (PostgreSQL).
+- **Rol:** Almacenamiento persistente, seguro y transaccional de los datos del sistema.
+- **Configuración:**
+  - Motor: PostgreSQL
+  - Edición: Zona de pruebas / Desarrollo.
+  - Conectividad: Integración segura lista para el backend modular.
+
+### Servicio 3: Storage — Google Cloud Storage (GCS)
+- **Rol:** Almacenamiento de objetos, archivos multimedia y respaldos del sistema.
+
+### Servicio 4: Container Registry / Artifact Registry (`gcr.io`)
+- **Rol:** Repositorio centralizado para el almacenamiento, versionado y gestión segura de las imágenes de contenedores Docker del backend.
+
+### Servicio 5: CI/CD Pipeline — GCP Cloud Build & GitHub Trigger
+- **Rol:** Automatización continua del empaquetado y despliegue (*Continuous Integration & Continuous Deployment*). Cada actualización en la rama principal de GitHub activa un build automatizado que compila la imagen y la despliega de forma nativa en Cloud Run.
+
+### Servicio 6: Observability — GCP Cloud Monitoring & Alerting
+- **Rol:** Monitoreo activo de rendimiento, uso de CPU, latencia y recuento de solicitudes (`request_count`) mediante un panel personalizado (`Nexoria-Backend-Dashboard`), respaldado por políticas de alertas automáticas vía correo electrónico.
 
 ---
 
 ## 4. Arquitectura y Ruta hacia la Entrega Final (7 Servicios)
-Para la presentación final del proyecto, la arquitectura escalará hasta integrar **7 servicios en la nube**:
-1. **Compute:** GCP Cloud Run (`nexoria-backend`)
-2. **Database:** GCP Cloud SQL (`nexoria-db`)
-3. **Storage:** Google Cloud Storage (almacenamiento de archivos y multimedia)
-4. **Networking:** GCP Cloud Load Balancing
-5. **Security:** Google Cloud IAM (cuentas de servicio y roles específicos)
-6. **Monitoring & Logging:** GCP Cloud Monitoring / Observability
-7. **CI/CD:** GCP Cloud Build / GitHub Actions
+Para la presentación final del proyecto, la arquitectura integra **7 servicios clave en la nube**:
 
-## Diagrama de Arquitectura (Milestone 2)
+1. **Compute:** GCP Cloud Run (`nexoria-backend`)
+2. **Database:** GCP Cloud SQL (PostgreSQL)
+3. **Storage:** Google Cloud Storage
+4. **Artifact Registry / Container Registry:** Gestión de imágenes Docker
+5. **CI/CD:** GCP Cloud Build + GitHub Integration
+6. **Monitoring & Observability:** GCP Cloud Monitoring Dashboard & Alerting
+7. **AI / Intelligence (Servicio 7):** Vertex AI / Gemini API para asistencia y consultas inteligentes en el ecosistema de Nexoria.
+
+---
+
+## Diagrama de Arquitectura (Milestone 2 Actualizado)
 
 ```mermaid
 flowchart TD
-    subgraph Frontend["Cliente / Frontend"]
-        A["Next.js (Web / Móvil)"]
+    subgraph Client["Cliente / Interfaz"]
+        A["Navegador Web / Cliente API"]
     end
 
-    subgraph GCP["Google Cloud Platform"]
-        B["Backend (Node.js / Cloud Run)"]
-        C[("Cloud SQL (PostgreSQL 18)")]
+    subgraph CI_CD["Canal de CI/CD"]
+        GH["GitHub Repository"] -->|Push / Trigger| CB["GCP Cloud Build"]
+        CB -->|Push de Imagen| AR["Artifact Registry (gcr.io)"]
+        AR -->|Despliegue Automático| B
+    end
+
+    subgraph GCP["Google Cloud Platform (GCP)"]
+        B["Backend Node.js (GCP Cloud Run)"]
+        C[("Cloud SQL (PostgreSQL)")]
+        S["Google Cloud Storage"]
+        M["Cloud Monitoring & Alertas"]
     end
 
     A -->|Peticiones HTTP / REST| B
-    B -->|Conexión Segura SSL| C
+    B -->|Conexión de Datos SSL| C
+    B -->|Gestión de Archivos| S
+    B -.->|Métricas y Logs| M
