@@ -4,7 +4,9 @@ steps:
       - 'build'
       - '-t'
       - 'gcr.io/nexoria-project-511405/nexoria-backend'
-      - '.'
+      - '-f'
+      - 'nexoria-backend/Dockerfile'
+      - './nexoria-backend'
 
   - name: 'gcr.io/cloud-builders/docker'
     args:
