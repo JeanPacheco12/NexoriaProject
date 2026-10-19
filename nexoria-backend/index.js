@@ -5029,6 +5029,292 @@ app.get('/api/reportes/financiero', requiereRol('ADMIN'), async (req, res) => {
 });
 
 
+// ==========================================
+// REPORTES - AMENIDADES Y RESERVACIONES
+// ==========================================
+app.get('/api/reportes/amenidades', requiereRol('ADMIN'), async (req, res) => {
+    const idCondominio = req.session.usuario.id_condominio;
+    const { inicio, fin } = req.query;
+    const fechaValida = (valor) => {
+        if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false;
+        const fecha = new Date(`${valor}T00:00:00Z`);
+        return Number.isFinite(fecha.getTime()) && fecha.toISOString().slice(0, 10) === valor;
+    };
+    if (!fechaValida(inicio) || !fechaValida(fin) || inicio > fin) {
+        return res.status(400).json({ error: 'El rango de fechas es inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                r.id_reserva AS id,
+                a.nombre_amenidad AS amenity,
+                r.id_residente,
+                r.fecha_inicio::TEXT AS fecha_inicio,
+                r.fecha_fin::TEXT AS fecha_fin,
+                r.estado_reserva,
+                a.costo_reserva,
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.nombre, u.apellido)), ''), 'Residente no disponible') AS resident,
+                COALESCE(propiedades.identificadores, 'Sin propiedad asignada') AS property
+             FROM reserva r
+             JOIN amenidad a
+               ON a.id_amenidad = r.id_amenidad
+             LEFT JOIN usuario u
+               ON u.id_usuario = r.id_residente
+              AND u.id_condominio = a.id_condominio
+             LEFT JOIN LATERAL (
+                 SELECT STRING_AGG(
+                     DISTINCT CONCAT_WS('-', NULLIF(ap.torre_bloque, ''), ap.numero_identificador),
+                     ', '
+                 ) AS identificadores
+                 FROM residente_apartamento ra
+                 JOIN apartamento ap
+                   ON ap.id_apartamento = ra.id_apartamento
+                  AND ap.id_condominio = a.id_condominio
+                 WHERE ra.id_residente = r.id_residente
+                   AND ra.fecha_ingreso <= r.fecha_inicio::DATE
+                   AND (ra.fecha_salida IS NULL OR ra.fecha_salida > r.fecha_inicio::DATE)
+             ) propiedades ON TRUE
+             WHERE a.id_condominio = $1
+               AND r.fecha_inicio >= $2::DATE
+               AND r.fecha_inicio < ($3::DATE + INTERVAL '1 day')
+             ORDER BY r.fecha_inicio DESC, r.id_reserva DESC`,
+            [idCondominio, inicio, fin]
+        );
+        const etiquetas = {
+            PENDIENTE: 'Pendiente',
+            CONFIRMADA: 'Confirmada',
+            RECHAZADA: 'Rechazada',
+            CANCELADA: 'Cancelada'
+        };
+        const reservaciones = resultado.rows.map((fila) => {
+            const fechaInicio = String(fila.fecha_inicio).replace(' ', 'T');
+            const fechaFin = String(fila.fecha_fin).replace(' ', 'T');
+            return {
+                id: fila.id,
+                amenity: fila.amenity,
+                resident: fila.resident,
+                property: fila.property,
+                date: fechaInicio.slice(0, 10),
+                startTime: fechaInicio.slice(11, 16),
+                endTime: fechaFin.slice(11, 16),
+                cost: Number(fila.costo_reserva) || 0,
+                status: etiquetas[fila.estado_reserva] || fila.estado_reserva
+            };
+        });
+        const resumen = {
+            totalReservations: reservaciones.length,
+            confirmed: reservaciones.filter((r) => r.status === 'Confirmada').length,
+            cancelled: reservaciones.filter((r) => r.status === 'Cancelada').length,
+            rejected: reservaciones.filter((r) => r.status === 'Rechazada').length,
+            estimatedIncome: reservaciones
+                .filter((r) => r.status === 'Confirmada')
+                .reduce((total, r) => total + r.cost, 0)
+        };
+        return res.json({
+            periodo: { inicio, fin },
+            resumen,
+            reservaciones
+        });
+    } catch (error) {
+        console.error('Error al consultar reporte de amenidades:', error);
+        return res.status(500).json({ error: 'No se pudo generar el reporte de amenidades' });
+    }
+});
+
+// ==========================================
+// REPORTES - INCIDENCIAS
+// ==========================================
+app.get('/api/reportes/incidencias', requiereRol('ADMIN'), async (req, res) => {
+    const idCondominio = req.session.usuario.id_condominio;
+    const { inicio, fin } = req.query;
+    const fechaValida = (valor) => {
+        if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false;
+        const fecha = new Date(`${valor}T00:00:00Z`);
+        return Number.isFinite(fecha.getTime()) && fecha.toISOString().slice(0, 10) === valor;
+    };
+    if (!fechaValida(inicio) || !fechaValida(fin) || inicio > fin) {
+        return res.status(400).json({ error: 'El rango de fechas es inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                id_incidencia AS id,
+                titulo,
+                COALESCE(NULLIF(ubicacion, ''), 'Sin ubicación') AS ubicacion,
+                COALESCE(NULLIF(categoria, ''), 'Sin categoría') AS categoria,
+                TO_CHAR(fecha_reporte AT TIME ZONE 'America/Guatemala', 'YYYY-MM-DD') AS fecha,
+                prioridad,
+                estado
+             FROM incidencia
+             WHERE id_condominio = $1
+               AND fecha_reporte >= ($2::DATE::TIMESTAMP AT TIME ZONE 'America/Guatemala')
+               AND fecha_reporte < (($3::DATE + INTERVAL '1 day') AT TIME ZONE 'America/Guatemala')
+             ORDER BY fecha_reporte DESC, id_incidencia DESC`,
+            [idCondominio, inicio, fin]
+        );
+        const normalizarEstado = (valor) => {
+            const estado = String(valor || '').toUpperCase().replace(/[\s-]+/g, '_');
+            const etiquetas = {
+                ABIERTA: 'Abierta',
+                ABIERTO: 'Abierta',
+                PENDIENTE: 'Abierta',
+                EN_PROGRESO: 'En progreso',
+                EN_PROCESO: 'En progreso',
+                RESUELTA: 'Resuelta',
+                RESUELTO: 'Resuelta',
+                CERRADA: 'Resuelta'
+            };
+            return etiquetas[estado] || valor || 'Sin estado';
+        };
+        const normalizarPrioridad = (valor) => {
+            const prioridad = String(valor || '').toUpperCase();
+            const etiquetas = { ALTA: 'Alta', MEDIA: 'Media', BAJA: 'Baja' };
+            return etiquetas[prioridad] || valor || 'Sin prioridad';
+        };
+        const incidencias = resultado.rows.map((fila) => ({
+            id: fila.id,
+            title: fila.titulo,
+            property: fila.ubicacion,
+            category: fila.categoria,
+            date: fila.fecha,
+            priority: normalizarPrioridad(fila.prioridad),
+            status: normalizarEstado(fila.estado)
+        }));
+        const resumen = {
+            total: incidencias.length,
+            open: incidencias.filter((item) => item.status === 'Abierta').length,
+            inProgress: incidencias.filter((item) => item.status === 'En progreso').length,
+            resolved: incidencias.filter((item) => item.status === 'Resuelta').length
+        };
+        return res.json({
+            periodo: { inicio, fin },
+            resumen,
+            incidencias
+        });
+    } catch (error) {
+        console.error('Error al consultar reporte de incidencias:', error);
+        return res.status(500).json({ error: 'No se pudo generar el reporte de incidencias' });
+    }
+});
+
+// ==========================================
+// REPORTES - RESIDENTES Y PROPIEDADES
+// ==========================================   
+app.get('/api/reportes/residentes', requiereRol('ADMIN'), async (req, res) => {
+    const idCondominio = req.session.usuario.id_condominio;
+    const { inicio, fin } = req.query;
+    const fechaValida = (valor) => {
+        if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false;
+        const fecha = new Date(`${valor}T00:00:00Z`);
+        return Number.isFinite(fecha.getTime()) && fecha.toISOString().slice(0, 10) === valor;
+    };
+    if (!fechaValida(inicio) || !fechaValida(fin) || inicio > fin) {
+        return res.status(400).json({ error: 'El rango de fechas es inválido' });
+    }
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                a.id_apartamento AS id,
+                a.numero_identificador,
+                a.torre_bloque,
+                COALESCE(
+                    JSON_AGG(
+                        DISTINCT JSONB_BUILD_OBJECT(
+                            'id', u.id_usuario,
+                            'nombre', TRIM(CONCAT_WS(' ', u.nombre, u.apellido)),
+                            'tipo', r.tipo_residente,
+                            'telefono', u.telefono
+                        )
+                    ) FILTER (WHERE u.id_usuario IS NOT NULL),
+                    '[]'::JSON
+                ) AS residentes
+             FROM apartamento a
+             LEFT JOIN residente_apartamento ra
+               ON ra.id_apartamento = a.id_apartamento
+              AND ra.fecha_ingreso <= $2::DATE
+              AND (ra.fecha_salida IS NULL OR ra.fecha_salida > $2::DATE)
+             LEFT JOIN residente r
+               ON r.id_usuario = ra.id_residente
+             LEFT JOIN usuario u
+               ON u.id_usuario = r.id_usuario
+              AND u.id_condominio = a.id_condominio
+             WHERE a.id_condominio = $1
+             GROUP BY a.id_apartamento, a.numero_identificador, a.torre_bloque
+             ORDER BY a.torre_bloque NULLS LAST, a.numero_identificador`,
+            [idCondominio, fin]
+        );
+        const propiedades = resultado.rows.map((fila) => {
+            const residentes = Array.isArray(fila.residentes) ? fila.residentes : [];
+            const identificador = [fila.torre_bloque, fila.numero_identificador].filter(Boolean).join('-');
+            return {
+                id: fila.id,
+                property: identificador,
+                resident: residentes.map((item) => item.nombre).join(', ') || null,
+                residentType: residentes.map((item) => item.tipo).filter(Boolean).join(', ') || null,
+                phone: residentes.map((item) => item.telefono).filter(Boolean).join(', ') || null,
+                status: residentes.length > 0 ? 'Ocupada' : 'Disponible',
+                residents: residentes
+            };
+        });
+
+        const resultadoSinPropiedad = await pool.query(
+            `SELECT
+                u.id_usuario AS id,
+                TRIM(CONCAT_WS(' ', u.nombre, u.apellido)) AS nombre,
+                r.tipo_residente AS tipo,
+                u.telefono
+            FROM residente r
+            JOIN usuario u
+            ON u.id_usuario = r.id_usuario
+            WHERE u.id_condominio = $1
+            AND NOT EXISTS (
+                SELECT 1
+                FROM residente_apartamento ra
+                JOIN apartamento a
+                    ON a.id_apartamento = ra.id_apartamento
+                    AND a.id_condominio = u.id_condominio
+                WHERE ra.id_residente = r.id_usuario
+                    AND ra.fecha_ingreso <= $2::DATE
+                    AND (ra.fecha_salida IS NULL OR ra.fecha_salida > $2::DATE)
+            )
+            ORDER BY u.nombre, u.apellido, u.id_usuario`,
+            [idCondominio, fin]
+        );
+        const residentesSinPropiedad = resultadoSinPropiedad.rows.map((fila) => ({
+            id: fila.id,
+            nombre: fila.nombre,
+            tipo: fila.tipo,
+            telefono: fila.telefono
+        }));
+
+        const residentesUnicos = new Set([
+            ...propiedades.flatMap((propiedad) =>
+                propiedad.residents.map((residente) => residente.id)
+            ),
+            ...residentesSinPropiedad.map((residente) => residente.id)
+        ]);
+        const resumen = {
+            totalProperties: propiedades.length,
+            occupied: propiedades.filter((item) => item.status === 'Ocupada').length,
+            available: propiedades.filter((item) => item.status === 'Disponible').length,
+            residents: residentesUnicos.size
+        };
+        return res.json({
+            periodo: { inicio, fin, fecha_corte: fin },
+            resumen: {
+                ...resumen,
+                unassigned: residentesSinPropiedad.length
+            },
+            propiedades,
+            residentesSinPropiedad
+        });
+    } catch (error) {
+        console.error('Error al consultar reporte de residentes:', error);
+        return res.status(500).json({ error: 'No se pudo generar el reporte de residentes y propiedades' });
+    }
+});
+
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, '0.0.0.0', () => {
