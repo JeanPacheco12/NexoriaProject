@@ -1,12 +1,9 @@
-
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminSidebar from "@/components/layout/AdminSidebar";
 import AdminHeader from "@/components/layout/AdminHeader";
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"
-).replace(/\/$/, "");
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
 export default function AdminLayout({
   children,
 }: Readonly<{
@@ -27,6 +24,13 @@ export default function AdminLayout({
         });
         if (!response.ok) {
           throw new Error("Sesión no válida");
+        }
+        const data = await response.json();
+        if (data.usuario?.rol_usuario !== "ADMIN") {
+          if (!controller.signal.aborted) {
+            router.replace(data.usuario?.rol_usuario === "GUARDIA" ? "/accesos" : "/login");
+          }
+          return;
         }
         if (!controller.signal.aborted) {
           setAuthenticated(true);

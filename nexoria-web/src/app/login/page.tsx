@@ -1,26 +1,22 @@
-
 "use client";
-
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
+import { Eye, EyeOff } from "lucide-react";
 import { NexoriaButton, NexoriaInput } from "@/components/ui";
-
 export default function LoginPage() {
   const router = useRouter();
   const [correo, setCorreo] = useState("");
   const [password, setPassword] = useState("");
+  const [mostrarPassword, setMostrarPassword] = useState(false);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
-
   const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
-
   const iniciarSesion = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (cargando) return;
     setError("");
     setCargando(true);
-
     try {
       const response = await fetch(`${API_URL}/api/auth/login`, {
         method: "POST",
@@ -33,23 +29,18 @@ export default function LoginPage() {
           password
         })
       });
-
       const data = await response.json();
-
       if (!response.ok) {
         setError(data.error || "No se pudo iniciar sesión");
         return;
       }
-
       if (!["ADMIN", "GUARDIA"].includes(data.usuario?.rol_usuario)) {
         setError("El usuario no tiene permisos para acceder");
         return;
       }
-
       const destino = data.usuario.rol_usuario === "ADMIN"
         ? "/dashboard"
         : "/accesos";
-
       router.replace(destino);
       router.refresh();
     } catch (err) {
@@ -59,7 +50,6 @@ export default function LoginPage() {
       setCargando(false);
     }
   };
-
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-6">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-lg">
@@ -87,15 +77,27 @@ export default function LoginPage() {
             onChange={(e) => setCorreo(e.target.value)}
             required
           />
-          <NexoriaInput
-            label="Contraseña"
-            type="password"
-            placeholder="••••••••"
-            name="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
+          <div className="relative">
+            <NexoriaInput
+              label="Contraseña"
+              type={mostrarPassword ? "text" : "password"}
+              placeholder="••••••••"
+              name="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setMostrarPassword((actual) => !actual)}
+              aria-label={mostrarPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+              aria-pressed={mostrarPassword}
+              title={mostrarPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+              className="absolute bottom-0 right-3 flex h-10 w-10 items-center justify-center text-slate-400 transition hover:text-slate-700"
+            >
+              {mostrarPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+            </button>
+          </div>
           {error && (
             <p className="text-sm text-red-600">
               {error}

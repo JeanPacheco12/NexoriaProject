@@ -45,11 +45,6 @@ const menuItems = [
     href: "/amenidades",
   },
   {
-    label: "Accesos",
-    icon: ShieldCheck,
-    href: "/accesos",
-  },
-  {
     label: "Paquetería",
     icon: Package,
     href: "/paqueteria",

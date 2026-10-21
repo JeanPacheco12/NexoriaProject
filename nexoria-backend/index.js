@@ -4,6 +4,7 @@ const cors = require('cors');
 const pool = require('./db');
 require('dotenv').config();
 const bcrypt = require('bcrypt');
+const crypto = require('node:crypto');
 const session = require('express-session');
 const PgSession = require('connect-pg-simple')(session);
 const app = express();
@@ -5314,6 +5315,750 @@ app.get('/api/reportes/residentes', requiereRol('ADMIN'), async (req, res) => {
     }
 });
 
+// ==========================================
+// REPORTES - ACCESOS
+// ==========================================
+app.get('/api/admin/accesos/reporte', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const { fecha_inicio, fecha_fin, tipo_persona } = req.query;
+        if (fecha_inicio && !/^\d{4}-\d{2}-\d{2}$/.test(fecha_inicio)) {
+            return res.status(400).json({ error: 'Fecha inicial inválida' });
+        }
+        if (fecha_fin && !/^\d{4}-\d{2}-\d{2}$/.test(fecha_fin)) {
+            return res.status(400).json({ error: 'Fecha final inválida' });
+        }
+        if (fecha_inicio && fecha_fin && fecha_inicio > fecha_fin) {
+            return res.status(400).json({ error: 'La fecha inicial no puede ser posterior a la fecha final' });
+        }
+        if (tipo_persona && !['RESIDENTE', 'VISITANTE'].includes(tipo_persona)) {
+            return res.status(400).json({ error: 'Tipo de persona inválido' });
+        }
+        const consulta = `
+            SELECT
+                ra.id_acceso,
+                ra.tipo_persona,
+                ra.metodo_identificacion,
+                ra.fecha_entrada,
+                ra.fecha_salida,
+                a.numero_identificador AS vivienda,
+                a.torre_bloque,
+                CASE
+                    WHEN ra.tipo_persona = 'RESIDENTE'
+                    THEN CONCAT(ur.nombre, ' ', ur.apellido)
+                    ELSE iv.nombre_visitante
+                END AS nombre_persona,
+                CONCAT(ge.nombre, ' ', ge.apellido) AS guardia_entrada,
+                CASE
+                    WHEN gs.id_usuario IS NOT NULL
+                    THEN CONCAT(gs.nombre, ' ', gs.apellido)
+                    ELSE NULL
+                END AS guardia_salida
+            FROM registro_acceso ra
+            INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+            LEFT JOIN usuario ur ON ur.id_usuario = ra.id_residente
+            LEFT JOIN invitacion_visitante iv ON iv.id_invitacion = ra.id_invitacion
+            INNER JOIN usuario ge ON ge.id_usuario = ra.id_guardia_entrada
+            LEFT JOIN usuario gs ON gs.id_usuario = ra.id_guardia_salida
+            WHERE ra.id_condominio = $1
+              AND ($2::DATE IS NULL OR ra.fecha_entrada >= ($2::DATE AT TIME ZONE 'America/Guatemala'))
+              AND ($3::DATE IS NULL OR ra.fecha_entrada < (($3::DATE + INTERVAL '1 day') AT TIME ZONE 'America/Guatemala'))
+              AND ($4::TEXT IS NULL OR ra.tipo_persona = $4)
+            ORDER BY ra.fecha_entrada DESC, ra.id_acceso DESC
+        `;
+        const resultado = await pool.query(consulta, [
+            idCondominio,
+            fecha_inicio || null,
+            fecha_fin || null,
+            tipo_persona || null
+        ]);
+        const registros = resultado.rows.map((registro) => ({
+            ...registro,
+            estado: registro.fecha_salida ? 'SALIO' : 'DENTRO'
+        }));
+        res.json({
+            total: registros.length,
+            residentes: registros.filter((r) => r.tipo_persona === 'RESIDENTE').length,
+            visitantes: registros.filter((r) => r.tipo_persona === 'VISITANTE').length,
+            actualmente_dentro: registros.filter((r) => !r.fecha_salida).length,
+            registros
+        });
+    } catch (error) {
+        console.error('Error al consultar reporte de accesos:', error);
+        res.status(500).json({ error: 'Error al consultar el reporte de accesos' });
+    }
+});
+
+// ==========================================
+// ACCESOS - VALIDAR QR DE VISITANTE
+// ==========================================
+app.post('/api/accesos/visitantes/validar-qr', requiereRol('GUARDIA'), async (req, res) => {
+    const { token } = req.body || {};
+    if (typeof token !== 'string' || !/^[a-fA-F0-9]{64}$/.test(token)) {
+        return res.status(400).json({ valido: false, error: 'Código QR inválido' });
+    }
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const tokenHash = crypto.createHash('sha256').update(token.toLowerCase()).digest('hex');
+        const resultado = await pool.query(
+            `SELECT
+                i.id_invitacion,
+                i.nombre_visitante,
+                i.fecha_inicio,
+                i.fecha_vencimiento,
+                i.estado,
+                a.numero_identificador AS vivienda,
+                a.torre_bloque,
+                CONCAT_WS(' ', u.nombre, u.apellido) AS residente_autoriza,
+                EXISTS (
+                    SELECT 1
+                    FROM registro_acceso ra
+                    WHERE ra.id_invitacion = i.id_invitacion
+                ) AS utilizado
+             FROM invitacion_visitante i
+             INNER JOIN apartamento a
+                ON a.id_apartamento = i.id_apartamento
+                AND a.id_condominio = i.id_condominio
+             INNER JOIN residente_apartamento r
+                ON r.id_residente = i.id_residente
+                AND r.id_apartamento = i.id_apartamento
+             INNER JOIN usuario u
+                ON u.id_usuario = i.id_residente
+                AND u.id_condominio = i.id_condominio
+             WHERE i.qr_token_hash = $1
+                AND i.id_condominio = $2
+                AND u.estado = 'ACTIVO'
+                AND r.fecha_ingreso <= CURRENT_DATE
+                AND (r.fecha_salida IS NULL OR r.fecha_salida > CURRENT_DATE)
+             LIMIT 1`,
+            [tokenHash, idCondominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ valido: false, error: 'QR no encontrado o autorización no vigente' });
+        }
+        const invitacion = resultado.rows[0];
+        if (invitacion.estado !== 'ACTIVA') {
+            return res.status(403).json({ valido: false, error: 'Esta invitación fue cancelada' });
+        }
+        if (invitacion.utilizado) {
+            return res.status(409).json({ valido: false, error: 'Este código QR ya fue utilizado' });
+        }
+        const ahora = new Date();
+        if (ahora < new Date(invitacion.fecha_inicio)) {
+            return res.status(403).json({ valido: false, error: 'La invitación todavía no está vigente' });
+        }
+        if (ahora >= new Date(invitacion.fecha_vencimiento)) {
+            return res.status(403).json({ valido: false, error: 'El código QR ha vencido' });
+        }
+        return res.json({
+            valido: true,
+            mensaje: 'Visitante autorizado',
+            invitacion: {
+                id_invitacion: invitacion.id_invitacion,
+                nombre_visitante: invitacion.nombre_visitante,
+                vivienda: invitacion.vivienda,
+                torre_bloque: invitacion.torre_bloque,
+                residente_autoriza: invitacion.residente_autoriza,
+                fecha_vencimiento: invitacion.fecha_vencimiento
+            }
+        });
+    } catch (error) {
+        console.error('Error al validar QR:', error);
+        return res.status(500).json({ valido: false, error: 'No se pudo validar el código QR' });
+    }
+});
+
+// ==========================================
+// ACCESOS - REGISTRAR ENTRADA DE VISITANTE
+// ==========================================
+app.post('/api/accesos/visitantes/entrada', requiereRol('GUARDIA'), async (req, res) => {
+    const { token } = req.body || {};
+    if (typeof token !== 'string' || !/^[a-fA-F0-9]{64}$/.test(token)) {
+        return res.status(400).json({ error: 'Código QR inválido' });
+    }
+    const idCondominio = req.session.usuario.id_condominio;
+    const idGuardia = req.session.usuario.id_usuario;
+    const tokenHash = crypto.createHash('sha256').update(token.toLowerCase()).digest('hex');
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const resultado = await client.query(
+            `SELECT
+                i.id_invitacion,
+                i.id_residente,
+                i.id_apartamento,
+                i.id_condominio,
+                i.nombre_visitante,
+                i.estado,
+                i.fecha_inicio,
+                i.fecha_vencimiento,
+                a.numero_identificador AS vivienda,
+                CONCAT_WS(' ', u.nombre, u.apellido) AS residente_autoriza
+             FROM invitacion_visitante i
+             INNER JOIN apartamento a
+                ON a.id_apartamento = i.id_apartamento
+                AND a.id_condominio = i.id_condominio
+             INNER JOIN residente_apartamento ra
+                ON ra.id_residente = i.id_residente
+                AND ra.id_apartamento = i.id_apartamento
+             INNER JOIN usuario u
+                ON u.id_usuario = i.id_residente
+                AND u.id_condominio = i.id_condominio
+             WHERE i.qr_token_hash = $1
+                AND i.id_condominio = $2
+                AND u.estado = 'ACTIVO'
+                AND ra.fecha_ingreso <= CURRENT_DATE
+                AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             FOR UPDATE OF i`,
+            [tokenHash, idCondominio]
+        );
+        if (resultado.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'QR no encontrado o autorización no vigente' });
+        }
+        const invitacion = resultado.rows[0];
+        if (invitacion.estado !== 'ACTIVA') {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ error: 'La invitación fue cancelada' });
+        }
+        const fechaActual = await client.query('SELECT CURRENT_TIMESTAMP AS ahora');
+        const ahora = fechaActual.rows[0].ahora;
+        if (ahora < invitacion.fecha_inicio) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ error: 'La invitación todavía no está vigente' });
+        }
+        if (ahora >= invitacion.fecha_vencimiento) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ error: 'El código QR ha vencido' });
+        }
+        const utilizado = await client.query(
+            `SELECT id_acceso
+             FROM registro_acceso
+             WHERE id_invitacion = $1
+             LIMIT 1`,
+            [invitacion.id_invitacion]
+        );
+        if (utilizado.rows.length > 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'Este código QR ya fue utilizado' });
+        }
+        const entrada = await client.query(
+            `INSERT INTO registro_acceso (
+                id_condominio,
+                id_apartamento,
+                tipo_persona,
+                id_invitacion,
+                metodo_identificacion,
+                id_guardia_entrada
+             )
+             VALUES ($1, $2, 'VISITANTE', $3, 'QR', $4)
+             RETURNING id_acceso, fecha_entrada`,
+            [
+                idCondominio,
+                invitacion.id_apartamento,
+                invitacion.id_invitacion,
+                idGuardia
+            ]
+        );
+        await client.query('COMMIT');
+        return res.status(201).json({
+            mensaje: 'Entrada registrada correctamente',
+            acceso: {
+                id_acceso: entrada.rows[0].id_acceso,
+                nombre_visitante: invitacion.nombre_visitante,
+                vivienda: invitacion.vivienda,
+                residente_autoriza: invitacion.residente_autoriza,
+                fecha_entrada: entrada.rows[0].fecha_entrada,
+                id_guardia: idGuardia,
+                estado: 'DENTRO'
+            }
+        });
+    } catch (error) {
+        if (client) {
+            await client.query('ROLLBACK').catch(() => {});
+        }
+        console.error('Error al registrar entrada de visitante:', error);
+        if (error.code === '23505') {
+            return res.status(409).json({ error: 'Este código QR ya fue utilizado' });
+        }
+        return res.status(500).json({ error: 'No se pudo registrar la entrada del visitante' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+// ==========================================
+// ACCESOS - CONSULTAR PERSONAS DENTRO
+// ==========================================
+app.get('/api/accesos/activos', requiereRol('GUARDIA'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `SELECT
+                ac.id_acceso,
+                ac.tipo_persona,
+                ac.metodo_identificacion,
+                ac.fecha_entrada,
+                ac.id_apartamento,
+                a.numero_identificador AS vivienda,
+                a.torre_bloque,
+                CASE
+                    WHEN ac.tipo_persona = 'VISITANTE'
+                    THEN i.nombre_visitante
+                    ELSE CONCAT_WS(' ', u.nombre, u.apellido)
+                END AS nombre_persona,
+                CASE
+                    WHEN ac.tipo_persona = 'VISITANTE'
+                    THEN CONCAT_WS(' ', ur.nombre, ur.apellido)
+                    ELSE NULL
+                END AS residente_autoriza,
+                CONCAT_WS(' ', g.nombre, g.apellido) AS registrado_por
+             FROM registro_acceso ac
+             INNER JOIN apartamento a
+                ON a.id_apartamento = ac.id_apartamento
+                AND a.id_condominio = ac.id_condominio
+             LEFT JOIN invitacion_visitante i
+                ON i.id_invitacion = ac.id_invitacion
+                AND i.id_condominio = ac.id_condominio
+             LEFT JOIN usuario u
+                ON u.id_usuario = ac.id_residente
+                AND u.id_condominio = ac.id_condominio
+             LEFT JOIN usuario ur
+                ON ur.id_usuario = i.id_residente
+                AND ur.id_condominio = ac.id_condominio
+             INNER JOIN usuario g
+                ON g.id_usuario = ac.id_guardia_entrada
+                AND g.id_condominio = ac.id_condominio
+             WHERE ac.id_condominio = $1
+                AND ac.fecha_salida IS NULL
+             ORDER BY ac.fecha_entrada DESC, ac.id_acceso DESC`,
+            [idCondominio]
+        );
+        return res.json({
+            total: resultado.rows.length,
+            residentes: resultado.rows.filter(r => r.tipo_persona === 'RESIDENTE').length,
+            visitantes: resultado.rows.filter(r => r.tipo_persona === 'VISITANTE').length,
+            accesos: resultado.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar accesos activos:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar los accesos activos' });
+    }
+});
+
+// ==========================================
+// ACCESOS - REGISTRAR SALIDA
+// ==========================================
+app.post('/api/accesos/salida', requiereRol('GUARDIA'), async (req, res) => {
+    const { id_acceso } = req.body || {};
+    if (!Number.isSafeInteger(id_acceso) || id_acceso <= 0) {
+        return res.status(400).json({ error: 'Identificador de acceso inválido' });
+    }
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const idGuardia = req.session.usuario.id_usuario;
+        const resultado = await pool.query(
+            `UPDATE registro_acceso
+             SET fecha_salida = CURRENT_TIMESTAMP,
+                 id_guardia_salida = $3
+             WHERE id_acceso = $1
+               AND id_condominio = $2
+               AND fecha_salida IS NULL
+             RETURNING id_acceso, tipo_persona, fecha_entrada, fecha_salida, id_guardia_salida`,
+            [id_acceso, idCondominio, idGuardia]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(409).json({
+                error: 'El acceso no existe, no pertenece a este condominio o ya tiene una salida registrada'
+            });
+        }
+        return res.json({
+            mensaje: 'Salida registrada correctamente',
+            acceso: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al registrar salida:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la salida' });
+    }
+});
+
+// ==========================================
+// ACCESOS - BUSCAR RESIDENTES DESDE GARITA
+// ==========================================
+app.get('/api/accesos/residentes/buscar', requiereRol('GUARDIA'), async (req, res) => {
+    const busqueda = req.query.q;
+    if (typeof busqueda !== 'string' || !busqueda.trim() || busqueda.trim().length > 100) {
+        return res.status(400).json({ error: 'Ingresa un nombre o número de vivienda válido' });
+    }
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const texto = busqueda.trim();
+        const resultado = await pool.query(
+            `SELECT
+                r.id_usuario AS id_residente,
+                CONCAT_WS(' ', u.nombre, u.apellido) AS nombre_residente,
+                a.id_apartamento,
+                a.numero_identificador AS vivienda,
+                a.torre_bloque,
+                a.tipo_propiedad,
+                r.tipo_residente,
+                EXISTS (
+                    SELECT 1
+                    FROM registro_acceso ac
+                    WHERE ac.id_residente = r.id_usuario
+                    AND ac.id_condominio = a.id_condominio
+                    AND ac.fecha_salida IS NULL
+                ) AS tiene_entrada_activa
+             FROM residente r
+             INNER JOIN usuario u
+                ON u.id_usuario = r.id_usuario
+             INNER JOIN residente_apartamento ra
+                ON ra.id_residente = r.id_usuario
+             INNER JOIN apartamento a
+                ON a.id_apartamento = ra.id_apartamento
+             WHERE u.id_condominio = $1
+                AND a.id_condominio = $1
+                AND u.estado = 'ACTIVO'
+                AND ra.fecha_ingreso <= CURRENT_DATE
+                AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                AND (
+                    CONCAT_WS(' ', u.nombre, u.apellido) ILIKE '%' || $2 || '%'
+                    OR a.numero_identificador ILIKE '%' || $2 || '%'
+                )
+             ORDER BY u.nombre, u.apellido, a.numero_identificador
+             LIMIT 30`,
+            [idCondominio, texto]
+        );
+        return res.json({
+            total: resultado.rows.length,
+            residentes: resultado.rows
+        });
+    } catch (error) {
+        console.error('Error al buscar residentes desde Garita:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar los residentes' });
+    }
+});
+
+// ==========================================
+// ACCESOS - REGISTRAR ENTRADA DE RESIDENTE
+// ==========================================
+app.post('/api/accesos/residentes/entrada', requiereRol('GUARDIA'), async (req, res) => {
+    const { id_residente, id_apartamento } = req.body || {};
+    if (!Number.isSafeInteger(id_residente) || id_residente <= 0 || !Number.isSafeInteger(id_apartamento) || id_apartamento <= 0) {
+        return res.status(400).json({ error: 'Selecciona un residente y una vivienda válidos' });
+    }
+    const idCondominio = req.session.usuario.id_condominio;
+    const idGuardia = req.session.usuario.id_usuario;
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const residente = await client.query(
+            `SELECT
+                r.id_usuario AS id_residente,
+                CONCAT_WS(' ', u.nombre, u.apellido) AS nombre_residente,
+                a.numero_identificador AS vivienda
+             FROM residente r
+             INNER JOIN usuario u ON u.id_usuario = r.id_usuario
+             INNER JOIN residente_apartamento ra ON ra.id_residente = r.id_usuario
+             INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+             WHERE r.id_usuario = $1
+                AND a.id_apartamento = $2
+                AND u.id_condominio = $3
+                AND a.id_condominio = $3
+                AND u.estado = 'ACTIVO'
+                AND ra.fecha_ingreso <= CURRENT_DATE
+                AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             FOR UPDATE OF u`,
+            [id_residente, id_apartamento, idCondominio]
+        );
+        if (residente.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Residente no encontrado o vivienda no autorizada' });
+        }
+        const entradaActiva = await client.query(
+            `SELECT id_acceso
+             FROM registro_acceso
+             WHERE id_residente = $1
+                AND id_condominio = $2
+                AND fecha_salida IS NULL
+             LIMIT 1`,
+            [id_residente, idCondominio]
+        );
+        if (entradaActiva.rows.length > 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'El residente ya tiene una entrada activa' });
+        }
+        const resultado = await client.query(
+            `INSERT INTO registro_acceso (
+                id_condominio,
+                id_apartamento,
+                tipo_persona,
+                id_residente,
+                metodo_identificacion,
+                id_guardia_entrada
+             )
+             VALUES ($1, $2, 'RESIDENTE', $3, 'MANUAL', $4)
+             RETURNING id_acceso, fecha_entrada`,
+            [idCondominio, id_apartamento, id_residente, idGuardia]
+        );
+        await client.query('COMMIT');
+        return res.status(201).json({
+            mensaje: 'Entrada de residente registrada correctamente',
+            acceso: {
+                id_acceso: resultado.rows[0].id_acceso,
+                id_residente,
+                nombre_residente: residente.rows[0].nombre_residente,
+                vivienda: residente.rows[0].vivienda,
+                fecha_entrada: resultado.rows[0].fecha_entrada,
+                estado: 'DENTRO'
+            }
+        });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        console.error('Error al registrar entrada de residente:', error);
+        return res.status(500).json({ error: 'No se pudo registrar la entrada del residente' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+// ==========================================
+// ACCESOS - ACTIVIDAD RECIENTE DE GARITA
+// ==========================================
+app.get('/api/accesos/actividad', requiereRol('GUARDIA'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `WITH movimientos AS (
+                SELECT
+                    ac.id_acceso,
+                    ac.tipo_persona,
+                    ac.id_apartamento,
+                    ac.id_residente,
+                    ac.id_invitacion,
+                    ac.fecha_entrada AS fecha,
+                    ac.id_guardia_entrada AS id_guardia,
+                    'Entrada' AS movimiento
+                FROM registro_acceso ac
+                WHERE ac.id_condominio = $1
+                UNION ALL
+                SELECT
+                    ac.id_acceso,
+                    ac.tipo_persona,
+                    ac.id_apartamento,
+                    ac.id_residente,
+                    ac.id_invitacion,
+                    ac.fecha_salida AS fecha,
+                    ac.id_guardia_salida AS id_guardia,
+                    'Salida' AS movimiento
+                FROM registro_acceso ac
+                WHERE ac.id_condominio = $1
+                    AND ac.fecha_salida IS NOT NULL
+            )
+            SELECT
+                m.id_acceso,
+                m.tipo_persona,
+                m.movimiento,
+                m.fecha,
+                a.numero_identificador AS vivienda,
+                a.tipo_propiedad,
+                a.torre_bloque,
+                CASE
+                    WHEN m.tipo_persona = 'VISITANTE'
+                    THEN i.nombre_visitante
+                    ELSE CONCAT_WS(' ', u.nombre, u.apellido)
+                END AS nombre_persona,
+                CONCAT_WS(' ', g.nombre, g.apellido) AS registrado_por
+            FROM movimientos m
+            INNER JOIN apartamento a ON a.id_apartamento = m.id_apartamento
+                AND a.id_condominio = $1
+            LEFT JOIN invitacion_visitante i ON i.id_invitacion = m.id_invitacion
+                AND i.id_condominio = $1
+            LEFT JOIN usuario u ON u.id_usuario = m.id_residente
+                AND u.id_condominio = $1
+            INNER JOIN guardia gd ON gd.id_usuario = m.id_guardia
+            INNER JOIN usuario g ON g.id_usuario = gd.id_usuario
+                AND g.id_condominio = $1
+            ORDER BY m.fecha DESC, m.id_acceso DESC
+            LIMIT 10`,
+            [idCondominio]
+        );
+        return res.json({
+            total: resultado.rows.length,
+            actividad: resultado.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar actividad de Garita:', error);
+        return res.status(500).json({ error: 'No se pudo consultar la actividad reciente' });
+    }
+});
+
+// ==========================================
+// DASHBOARD ADMINISTRATIVO - ACTIVIDAD RECIENTE
+// ==========================================
+app.get('/api/admin/dashboard/actividad', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `WITH actividades AS (
+                SELECT
+                    'PAGO'::TEXT AS tipo,
+                    p.id_pago AS id,
+                    'Pago registrado'::TEXT AS titulo,
+                    ('Vivienda ' || COALESCE(a.numero_identificador, 'Sin asignar') || ' pagó Q ' || TO_CHAR(p.monto, 'FM9999999990.00'))::TEXT AS descripcion,
+                    p.fecha_pago::TIMESTAMPTZ AS fecha
+                FROM pago p
+                INNER JOIN estado_cuenta ec ON ec.id_transaccion = p.id_transaccion
+                LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+                LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+                LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+                WHERE a.id_condominio = $1 OR am.id_condominio = $1
+                UNION ALL
+                SELECT
+                    'RESERVA'::TEXT AS tipo,
+                    r.id_reserva AS id,
+                    'Reservación programada'::TEXT AS titulo,
+                    (a.nombre_amenidad || ' · ' || CONCAT_WS(' ', u.nombre, u.apellido))::TEXT AS descripcion,
+                    (r.fecha_inicio AT TIME ZONE 'America/Guatemala') AS fecha
+                FROM reserva r
+                INNER JOIN amenidad a ON a.id_amenidad = r.id_amenidad
+                INNER JOIN usuario u ON u.id_usuario = r.id_residente
+                WHERE a.id_condominio = $1
+                  AND u.id_condominio = $1
+                  AND r.estado_reserva = 'CONFIRMADA'
+                  AND r.fecha_inicio <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Guatemala')
+                UNION ALL
+                SELECT
+                    'ACCESO'::TEXT AS tipo,
+                    ra.id_acceso AS id,
+                    CASE
+                        WHEN ra.tipo_persona = 'VISITANTE' THEN 'Visitante registrado'
+                        ELSE 'Residente registrado'
+                    END::TEXT AS titulo,
+                    (COALESCE(iv.nombre_visitante, CONCAT_WS(' ', u.nombre, u.apellido)) || ' · Vivienda ' || a.numero_identificador)::TEXT AS descripcion,
+                    ra.fecha_entrada::TIMESTAMPTZ AS fecha
+                FROM registro_acceso ra
+                INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+                    AND a.id_condominio = ra.id_condominio
+                LEFT JOIN invitacion_visitante iv ON iv.id_invitacion = ra.id_invitacion
+                LEFT JOIN usuario u ON u.id_usuario = ra.id_residente
+                    AND u.id_condominio = ra.id_condominio
+                WHERE ra.id_condominio = $1
+                UNION ALL
+                SELECT
+                    'INCIDENCIA'::TEXT AS tipo,
+                    i.id_incidencia AS id,
+                    'Incidencia reportada'::TEXT AS titulo,
+                    (i.titulo || ' · ' || i.ubicacion)::TEXT AS descripcion,
+                    i.fecha_reporte::TIMESTAMPTZ AS fecha
+                FROM incidencia i
+                WHERE i.id_condominio = $1
+            )
+            SELECT tipo, id, titulo, descripcion, fecha
+            FROM actividades
+            WHERE fecha IS NOT NULL
+            ORDER BY fecha DESC, id DESC
+            LIMIT 10`,
+            [idCondominio]
+        );
+        return res.json({
+            total: resultado.rows.length,
+            actividades: resultado.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar actividad del dashboard:', error);
+        return res.status(500).json({
+            error: 'No se pudo consultar la actividad reciente'
+        });
+    }
+});
+
+// ==========================================
+// DASHBOARD ADMINISTRATIVO - INDICADORES
+// ==========================================
+app.get('/api/admin/dashboard/resumen', requiereRol('ADMIN'), async (req, res) => {
+    try {
+        const idCondominio = req.session.usuario.id_condominio;
+        const resultado = await pool.query(
+            `WITH propiedades AS (
+                SELECT
+                    COUNT(*)::INTEGER AS total,
+                    COUNT(*) FILTER (
+                        WHERE EXISTS (
+                            SELECT 1
+                            FROM residente_apartamento ra
+                            INNER JOIN usuario u ON u.id_usuario = ra.id_residente
+                            WHERE ra.id_apartamento = a.id_apartamento
+                              AND u.id_condominio = a.id_condominio
+                              AND u.estado = 'ACTIVO'
+                              AND ra.fecha_ingreso <= CURRENT_DATE
+                              AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                        )
+                    )::INTEGER AS ocupadas
+                FROM apartamento a
+                WHERE a.id_condominio = $1
+            ),
+            residentes AS (
+                SELECT COUNT(*)::INTEGER AS total
+                FROM usuario u
+                INNER JOIN residente r ON r.id_usuario = u.id_usuario
+                WHERE u.id_condominio = $1
+                  AND u.estado = 'ACTIVO'
+            ),
+            ingresos AS (
+                SELECT COALESCE(SUM(p.monto), 0) AS total
+                FROM pago p
+                INNER JOIN estado_cuenta ec ON ec.id_transaccion = p.id_transaccion
+                LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+                LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+                LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+                WHERE (a.id_condominio = $1 OR am.id_condominio = $1)
+                  AND p.fecha_pago >= DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Guatemala')
+                  AND p.fecha_pago < DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'America/Guatemala') + INTERVAL '1 month'
+            ),
+            incidencias AS (
+                SELECT
+                    COUNT(*) FILTER (
+                        WHERE estado IN ('PENDIENTE', 'EN_PROCESO')
+                    )::INTEGER AS abiertas,
+                    COUNT(*) FILTER (
+                        WHERE estado IN ('PENDIENTE', 'EN_PROCESO')
+                          AND prioridad = 'ALTA'
+                    )::INTEGER AS prioritarias
+                FROM incidencia
+                WHERE id_condominio = $1
+            )
+            SELECT
+                p.total AS total_propiedades,
+                p.ocupadas AS propiedades_ocupadas,
+                r.total AS total_residentes,
+                i.total AS ingresos_mes,
+                inc.abiertas AS incidencias_abiertas,
+                inc.prioritarias AS incidencias_prioritarias
+            FROM propiedades p
+            CROSS JOIN residentes r
+            CROSS JOIN ingresos i
+            CROSS JOIN incidencias inc`,
+            [idCondominio]
+        );
+        const datos = resultado.rows[0];
+        return res.json({
+            total_propiedades: datos.total_propiedades,
+            propiedades_ocupadas: datos.propiedades_ocupadas,
+            total_residentes: datos.total_residentes,
+            ingresos_mes: Number(datos.ingresos_mes),
+            incidencias_abiertas: datos.incidencias_abiertas,
+            incidencias_prioritarias: datos.incidencias_prioritarias
+        });
+    } catch (error) {
+        console.error('Error al consultar indicadores del dashboard:', error);
+        return res.status(500).json({
+            error: 'No se pudieron consultar los indicadores del dashboard'
+        });
+    }
+});
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
