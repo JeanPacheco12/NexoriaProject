@@ -1,12 +1,17 @@
-
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, AlertTriangle, MapPin, Tags, Flag, CalendarDays, Clock3, User, FileText, Pencil, Wrench, CheckCircle2, X } from "lucide-react";
+import { ArrowLeft, AlertTriangle, MapPin, Tags, Flag, CalendarDays, Clock3, User, FileText, Pencil, Wrench, CheckCircle2, X, Sparkles, Loader2 } from "lucide-react";
 const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
 type Estado = "Pendiente" | "En proceso" | "Resuelta";
 type Prioridad = "Baja" | "Media" | "Alta";
+type AnalisisIA = {
+  categoria_sugerida: string;
+  prioridad_sugerida: "BAJA" | "MEDIA" | "ALTA";
+  justificacion: string;
+  recomendaciones: string[];
+};
 type IncidenciaAPI = {
   id_incidencia: number;
   titulo: string;
@@ -47,6 +52,13 @@ export default function DetalleIncidenciaPage() {
   const [errorResolucion, setErrorResolucion] = useState("");
   const [errorOperacion, setErrorOperacion] = useState("");
   const [guardando, setGuardando] = useState(false);
+  const [analisisIA, setAnalisisIA] = useState<AnalisisIA | null>(null);
+  const [analizandoIA, setAnalizandoIA] = useState(false);
+  const [errorIA, setErrorIA] = useState("");
+  useEffect(() => {
+    setAnalisisIA(null);
+    setErrorIA("");
+  }, [id]);
   useEffect(() => {
     const controller = new AbortController();
     async function cargar() {
@@ -70,6 +82,34 @@ export default function DetalleIncidenciaPage() {
     void cargar();
     return () => controller.abort();
   }, [id]);
+  async function analizarConIA() {
+    if (!incidencia || analizandoIA) return;
+    setAnalizandoIA(true);
+    setErrorIA("");
+    setAnalisisIA(null);
+    try {
+      const response = await fetch(`${API_URL}/api/incidencias/${incidencia.id_incidencia}/analizar-ia`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "No se pudo analizar la incidencia.");
+      const analisis = data.analisis as AnalisisIA | undefined;
+      if (!analisis || typeof analisis.categoria_sugerida !== "string" ||
+          !["BAJA", "MEDIA", "ALTA"].includes(analisis.prioridad_sugerida) ||
+          typeof analisis.justificacion !== "string" ||
+          !Array.isArray(analisis.recomendaciones) ||
+          !analisis.recomendaciones.every((item) => typeof item === "string")) {
+        throw new Error("Vertex AI devolvió un análisis inválido.");
+      }
+      setAnalisisIA(analisis);
+    } catch (error) {
+      setErrorIA(error instanceof Error ? error.message : "Error al analizar la incidencia.");
+    } finally {
+      setAnalizandoIA(false);
+    }
+  }
   function abrirModalAtencion() {
     if (!incidencia || incidencia.estado !== "PENDIENTE") return;
     setResponsable(incidencia.responsable || "");
@@ -224,7 +264,40 @@ export default function DetalleIncidenciaPage() {
           </div>
         </div>
       </section>
-      {/* REPORTE */}
+      {/* ANÁLISIS CON VERTEX AI */}
+    <section className="rounded-2xl border border-slate-200 bg-white p-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900"><Sparkles size={19} className="text-blue-600" /> Análisis inteligente con IA</h2>
+          <p className="mt-1 text-sm text-slate-500">Obtén sugerencias de categoría, prioridad y acciones mediante Vertex AI.</p>
+        </div>
+        <button type="button" onClick={() => void analizarConIA()} disabled={analizandoIA} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+          {analizandoIA ? <Loader2 size={17} className="animate-spin" /> : <Sparkles size={17} />}
+          {analizandoIA ? "Analizando..." : analisisIA ? "Analizar nuevamente" : "Analizar con IA"}
+        </button>
+      </div>
+      {errorIA && <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorIA}</p>}
+      {analisisIA && (
+        <div className="mt-5 space-y-5 border-t border-slate-100 pt-5">
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Dato icon={<Tags size={18} />} etiqueta="Categoría sugerida" valor={analisisIA.categoria_sugerida} />
+            <Dato icon={<Flag size={18} />} etiqueta="Prioridad sugerida" valor={prioridades[analisisIA.prioridad_sugerida]} />
+          </div>
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Justificación</p>
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{analisisIA.justificacion}</p>
+          </div>
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Acciones recomendadas</p>
+            <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-700">
+              {analisisIA.recomendaciones.map((recomendacion, index) => <li key={index}>{recomendacion}</li>)}
+            </ol>
+          </div>
+          <p className="rounded-xl bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-500">El análisis es orientativo. No modifica la categoría, prioridad ni el estado de la incidencia. El administrador debe revisar las recomendaciones antes de actuar.</p>
+        </div>
+      )}
+    </section>
+    {/* REPORTE */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <div className="mb-5">
           <h2 className="text-base font-semibold text-slate-900">Registro del reporte</h2>

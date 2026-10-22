@@ -1,9 +1,8 @@
-"use client";
 
+"use client";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-
 import {
   LayoutDashboard,
   Users,
@@ -16,8 +15,8 @@ import {
   Vote,
   BarChart3,
   Settings,
+  Bot,
 } from "lucide-react";
-
 const menuItems = [
   {
     label: "Inicio",
@@ -64,11 +63,14 @@ const menuItems = [
     icon: BarChart3,
     href: "/reportes",
   },
+  {
+    label: "Asistente IA",
+    icon: Bot,
+    href: "/asistente-ia",
+  },
 ];
-
 export default function AdminSidebar() {
   const pathname = usePathname();
-
   return (
     <aside className="flex min-h-screen w-64 flex-col border-r border-slate-200 bg-white">
       <div className="flex h-20 items-center gap-3 border-b border-slate-200 px-6">
@@ -78,17 +80,14 @@ export default function AdminSidebar() {
           width={40}
           height={40}
         />
-
         <span className="text-lg font-semibold tracking-wide text-slate-900">
           NEXORIA
         </span>
       </div>
-
       <nav className="flex-1 space-y-1 px-4 py-6">
         {menuItems.map((item) => {
           const Icon = item.icon;
           const isActive = pathname === item.href;
-
           return (
             <Link
               key={item.label}
@@ -105,7 +104,6 @@ export default function AdminSidebar() {
           );
         })}
       </nav>
-
       <div className="border-t border-slate-200 p-4">
         <Link
           href="/configuracion"
