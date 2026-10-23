@@ -74,11 +74,6 @@ app.get('/', (req, res) => {
 
 // Inicio de sesión de usuarios web
 app.post('/api/auth/login', async (req, res) => {
-    if (process.env.K_SERVICE) {
-        return res.status(403).json({
-            error: 'Inicio de sesión no disponible temporalmente'
-        });
-    }
     try {
         const { correo, password } = req.body || {};
         if (
@@ -308,11 +303,6 @@ app.get('/api/residentes/:id', requiereRol('ADMIN'), async (req, res) => {
 
 // Vehículos de un residente
 app.get('/api/residentes/:id/vehiculos', requiereRol('ADMIN'), async (req, res) => {
-    if (process.env.K_SERVICE) {
-        return res.status(403).json({
-            error: 'Registro de vehículos no disponible temporalmente'
-        });
-    }
     try {
         const { id } = req.params;
         const query = `
@@ -345,11 +335,6 @@ app.get('/api/residentes/:id/vehiculos', requiereRol('ADMIN'), async (req, res) 
 
 // Mascotas de un residente
 app.get('/api/residentes/:id/mascotas', requiereRol('ADMIN'), async (req, res) => {
-    if (process.env.K_SERVICE) {
-        return res.status(403).json({
-            error: 'Registro de mascotas no disponible temporalmente'
-        });
-    }
     try {
         const { id } = req.params;
         const query = `
@@ -737,11 +722,6 @@ app.put('/api/residentes/:id', requiereRol('ADMIN'), async (req, res) => {
 
 // Cambiar estado de residente
 app.patch('/api/residentes/:id/estado', requiereRol('ADMIN'), async (req, res) => {
-    if (process.env.K_SERVICE) {
-        return res.status(403).json({
-            error: 'Cambio de estado no disponible temporalmente'
-        });
-    }
     try {
         const { id } = req.params;
         const { estado } = req.body || {};
@@ -6901,6 +6881,7 @@ app.use('/api', visitasRouter);
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
+
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`Servidor backend de NEXORIA corriendo en puerto ${PORT}`);
 });
