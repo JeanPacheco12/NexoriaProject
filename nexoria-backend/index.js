@@ -6635,6 +6635,10 @@ Mantén respuestas breves y prácticas, preferiblemente de 1 a 3 párrafos.`,
     }
 });
 
+// Rutas de visitas e invitaciones con QR
+const visitasRouter = require('./routes/visitas');
+app.use('/api', visitasRouter);
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, '0.0.0.0', () => {
