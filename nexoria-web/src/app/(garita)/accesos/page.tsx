@@ -1,3 +1,4 @@
+
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, CarFront, LogOut, QrCode, ScanLine, ShieldCheck, Users } from "lucide-react";
@@ -16,6 +17,7 @@ type Movimiento = {
   torre_bloque: string | null;
   nombre_persona: string;
   registrado_por: string;
+  placa?: string | null;
 };
 type ResumenAccesos = {
   residentes: number;
@@ -136,53 +138,55 @@ export default function AccessPage() {
           </div>
           {error && <p role="alert" className="border-b border-red-100 bg-red-50 px-5 py-3 text-sm text-red-700">{error}</p>}
           <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead className="bg-slate-50">
-                <tr className="text-left text-xs font-medium uppercase tracking-wide text-slate-500">
-                  <th className="px-5 py-3">Movimiento</th>
-                  <th className="px-5 py-3">Persona</th>
-                  <th className="px-5 py-3">Vivienda</th>
-                  <th className="px-5 py-3">Placa</th>
-                  <th className="px-5 py-3">Hora</th>
-                  <th className="px-5 py-3">Registrado por</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {actividad.map((item) => {
-                  const isEntry = item.movimiento === "Entrada";
-                  return (
-                    <tr key={`${item.id_acceso}-${item.movimiento}`} className="transition hover:bg-slate-50">
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-2">
-                          <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${isEntry ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}`}>
-                            {isEntry ? <ArrowDownRight size={17} /> : <ArrowUpRight size={17} />}
+            <div className="max-h-[340px] overflow-y-auto">
+              <table className="w-full">
+                <thead className="sticky top-0 z-10 bg-slate-50">
+                  <tr className="text-left text-xs font-medium uppercase tracking-wide text-slate-500">
+                    <th className="px-5 py-3">Movimiento</th>
+                    <th className="px-5 py-3">Persona</th>
+                    <th className="px-5 py-3">Vivienda</th>
+                    <th className="px-5 py-3">Placa</th>
+                    <th className="px-5 py-3">Hora</th>
+                    <th className="px-5 py-3">Registrado por</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {actividad.map((item) => {
+                    const isEntry = item.movimiento === "Entrada";
+                    return (
+                      <tr key={`${item.id_acceso}-${item.movimiento}`} className="transition hover:bg-slate-50">
+                        <td className="px-5 py-4">
+                          <div className="flex items-center gap-2">
+                            <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${isEntry ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}`}>
+                              {isEntry ? <ArrowDownRight size={17} /> : <ArrowUpRight size={17} />}
+                            </div>
+                            <span className="text-sm font-medium text-slate-700">{item.movimiento}</span>
                           </div>
-                          <span className="text-sm font-medium text-slate-700">{item.movimiento}</span>
-                        </div>
-                      </td>
-                      <td className="px-5 py-4">
-                        <p className="text-sm font-medium text-slate-900">{item.nombre_persona}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">{item.tipo_persona === "RESIDENTE" ? "Residente" : "Visitante"}</p>
-                      </td>
-                      <td className="px-5 py-4 text-sm text-slate-600">{formatearVivienda(item)}</td>
-                      <td className="px-5 py-4 text-sm font-medium text-slate-600">Sin registrar</td>
-                      <td className="px-5 py-4 text-sm text-slate-600">{formatearHora(item.fecha)}</td>
-                      <td className="px-5 py-4 text-sm text-slate-600">{item.registrado_por}</td>
+                        </td>
+                        <td className="px-5 py-4">
+                          <p className="text-sm font-medium text-slate-900">{item.nombre_persona}</p>
+                          <p className="mt-0.5 text-xs text-slate-500">{item.tipo_persona === "RESIDENTE" ? "Residente" : "Visitante"}</p>
+                        </td>
+                        <td className="px-5 py-4 text-sm text-slate-600">{formatearVivienda(item)}</td>
+                        <td className="px-5 py-4 text-sm font-medium text-slate-600">{item.placa || "Sin registrar"}</td>
+                        <td className="px-5 py-4 text-sm text-slate-600">{formatearHora(item.fecha)}</td>
+                        <td className="px-5 py-4 text-sm text-slate-600">{item.registrado_por}</td>
+                      </tr>
+                    );
+                  })}
+                  {!cargando && actividad.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">No hay movimientos registrados.</td>
                     </tr>
-                  );
-                })}
-                {!cargando && actividad.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">No hay movimientos registrados.</td>
-                  </tr>
-                )}
-                {cargando && (
-                  <tr>
-                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">Cargando actividad reciente...</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                  {cargando && (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">Cargando actividad reciente...</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
       </div>
