@@ -4,7 +4,10 @@ const cors = require('cors');
 const pool = require('./db');
 require('dotenv').config();
 const bcrypt = require('bcrypt');
+const { STSClient, AssumeRoleWithWebIdentityCommand } = require('@aws-sdk/client-sts');
+const { RekognitionClient, DetectTextCommand } = require('@aws-sdk/client-rekognition');
 const { GoogleGenAI } = require('@google/genai');
+const { GoogleAuth } = require('google-auth-library');
 const crypto = require('node:crypto');
 const session = require('express-session');
 const PgSession = require('connect-pg-simple')(session);
@@ -6211,7 +6214,14 @@ app.get('/api/accesos/actividad', requiereRol('GUARDIA'), async (req, res) => {
                     THEN i.nombre_visitante
                     ELSE CONCAT_WS(' ', u.nombre, u.apellido)
                 END AS nombre_persona,
-                CONCAT_WS(' ', g.nombre, g.apellido) AS registrado_por
+                CONCAT_WS(' ', g.nombre, g.apellido) AS registrado_por,
+                (
+                    SELECT v.placa
+                    FROM vehiculo v
+                    WHERE v.id_residente = m.id_residente
+                    ORDER BY v.id_vehiculo ASC
+                    LIMIT 1
+                ) AS placa
             FROM movimientos m
             INNER JOIN apartamento a ON a.id_apartamento = m.id_apartamento
                 AND a.id_condominio = $1
@@ -6848,7 +6858,7 @@ app.post('/api/admin/asistente-ia', requiereRol('ADMIN'), async (req, res) => {
                 - reservas_en_curso: reservaciones confirmadas que están ocurriendo actualmente.
                 - No inventes nombres de amenidades, residentes ni fechas de reservaciones.
                 - Estos datos son informativos y no autorizan modificar reservaciones.
-                
+
                 También tienes acceso a estos indicadores reales de accesos y Garita:
                 ${JSON.stringify(indicadoresAccesos)}
 
@@ -6898,6 +6908,130 @@ app.post('/api/admin/asistente-ia', requiereRol('ADMIN'), async (req, res) => {
 // Rutas de visitas e invitaciones con QR
 const visitasRouter = require('./routes/visitas');
 app.use('/api', visitasRouter);
+
+ // ==========================================
+ // GARITA - RECONOCIMIENTO DE PLACAS CON AWS
+ // ==========================================
+app.post('/api/accesos/vehiculos/reconocer-placa',
+    requiereRol('GUARDIA'),
+    express.raw({ type: ['image/jpeg', 'image/png'], limit: '2mb' }),
+    async (req, res) => {
+        const idCondominio = req.session.usuario.id_condominio;
+        if (!idCondominio) {
+            return res.status(403).json({ error: 'Guardia sin condominio asignado' });
+        }
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            return res.status(400).json({ error: 'Envía una imagen JPEG o PNG válida' });
+        }
+        try {
+            const audience = 'nexoria-rekognition';
+            const googleAuth = new GoogleAuth();
+            const googleClient = await googleAuth.getClient();
+            if (typeof googleClient.fetchIdToken !== 'function') {
+                throw new Error('Las credenciales de Google no permiten generar tokens de identidad');
+            }
+            const tokenGoogle = await googleClient.fetchIdToken(audience);
+            const sts = new STSClient({ region: 'us-east-2' });
+            const resultadoSTS = await sts.send(new AssumeRoleWithWebIdentityCommand({
+                RoleArn: 'arn:aws:iam::565715328509:role/NexoriaCloudRunRekognitionRole',
+                RoleSessionName: 'nexoria-lectura-placas',
+                WebIdentityToken: tokenGoogle,
+                DurationSeconds: 900
+            }));
+            if (!resultadoSTS.Credentials) {
+                throw new Error('AWS no devolvió credenciales temporales');
+            }
+            const credenciales = resultadoSTS.Credentials;
+            const rekognition = new RekognitionClient({
+                region: 'us-east-2',
+                credentials: {
+                    accessKeyId: credenciales.AccessKeyId,
+                    secretAccessKey: credenciales.SecretAccessKey,
+                    sessionToken: credenciales.SessionToken
+                }
+            });
+            const resultadoAWS = await rekognition.send(new DetectTextCommand({
+                Image: { Bytes: req.body }
+            }));
+            const lineas = (resultadoAWS.TextDetections || [])
+                .filter(item => item.Type === 'LINE')
+                .map(item => ({
+                    texto: String(item.DetectedText || ''),
+                    confianza: Number(item.Confidence || 0)
+                }));
+            const candidatos = lineas
+                .map(item => ({
+                    placa: item.texto.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+                    confianza: item.confianza
+                }))
+                .filter(item =>
+                    /^[A-Z][0-9]{3}[A-Z]{3}$/.test(item.placa) &&
+                    item.confianza >= 80
+                );
+            const placasUnicas = [...new Set(candidatos.map(item => item.placa))];
+            if (placasUnicas.length !== 1) {
+                return res.status(422).json({
+                    error: placasUnicas.length > 1
+                        ? 'Se detectaron varias placas posibles'
+                        : 'No se reconoció una placa con suficiente confianza',
+                    lineas_detectadas: lineas
+                });
+            }
+            const placa = placasUnicas[0];
+            const confianza = Math.max(
+                ...candidatos.filter(item => item.placa === placa).map(item => item.confianza)
+            );
+            const resultadoVehiculo = await pool.query(
+                `SELECT DISTINCT
+                    v.id_vehiculo,
+                    v.placa,
+                    v.marca,
+                    v.modelo,
+                    v.color,
+                    v.tipo_vehiculo,
+                    r.id_usuario AS id_residente,
+                    CONCAT_WS(' ', u.nombre, u.apellido) AS nombre_residente,
+                    r.tipo_residente,
+                    a.id_apartamento,
+                    a.numero_identificador AS vivienda,
+                    a.torre_bloque,
+                    EXISTS (
+                        SELECT 1
+                        FROM registro_acceso ac
+                        WHERE ac.id_residente = r.id_usuario
+                          AND ac.id_condominio = $1
+                          AND ac.fecha_salida IS NULL
+                    ) AS tiene_entrada_activa
+                 FROM vehiculo v
+                 INNER JOIN residente r ON r.id_usuario = v.id_residente
+                 INNER JOIN usuario u ON u.id_usuario = r.id_usuario
+                 INNER JOIN residente_apartamento ra ON ra.id_residente = r.id_usuario
+                 INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+                 WHERE u.id_condominio = $1
+                   AND a.id_condominio = $1
+                   AND u.rol_usuario = 'RESIDENTE'
+                   AND u.estado = 'ACTIVO'
+                   AND ra.fecha_ingreso <= CURRENT_DATE
+                   AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                   AND UPPER(REGEXP_REPLACE(v.placa, '[^a-zA-Z0-9]', '', 'g')) = $2
+                 ORDER BY nombre_residente, vivienda`,
+                [idCondominio, placa]
+            );
+            return res.json({
+                reconocida: true,
+                placa,
+                confianza: Number(confianza.toFixed(2)),
+                vehiculo_registrado: resultadoVehiculo.rows.length > 0,
+                coincidencias: resultadoVehiculo.rows
+            });
+        } catch (error) {
+            console.error('Error al reconocer placa con AWS Rekognition:', error.name, error.message);
+            return res.status(502).json({
+                error: 'No se pudo realizar el reconocimiento de la placa'
+            });
+        }
+    }
+);
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
