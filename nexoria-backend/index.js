@@ -3778,11 +3778,7 @@ app.post('/api/incidencias/:id/analizar-ia', requiereRol('ADMIN'), async (req, r
             return res.status(404).json({ error: 'Incidencia no encontrada' });
         }
         const incidencia = resultado.rows[0];
-        const ai = new GoogleGenAI({
-            vertexai: true,
-            project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405',
-            location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
-        });
+        const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : new GoogleGenAI({ vertexai: true, project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405', location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1' });
         const respuesta = await ai.models.generateContent({
             model: 'gemini-2.0-flash',
             contents: `Analiza esta incidencia de un condominio.
@@ -6473,11 +6469,7 @@ app.post('/api/admin/dashboard/resumen-ia', requiereRol('ADMIN'), async (req, re
             incidencias_prioritarias: datos.incidencias_prioritarias
         };
        
-        const ai = new GoogleGenAI({
-            vertexai: true,
-            project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405',
-            location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
-        });
+        const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : new GoogleGenAI({ vertexai: true, project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405', location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1' });
         const respuesta = await ai.models.generateContent({
             model: 'gemini-2.0-flash',
             contents: `Eres un asistente de análisis administrativo para NEXORIA, una plataforma de gestión de condominios.
@@ -6782,11 +6774,7 @@ app.post('/api/admin/asistente-ia', requiereRol('ADMIN'), async (req, res) => {
             residentes_dentro: resultadoAccesos.rows[0].residentes_dentro,
             visitantes_dentro: resultadoAccesos.rows[0].visitantes_dentro
         };
-        const ai = new GoogleGenAI({
-            vertexai: true,
-            project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405',
-            location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1'
-        });
+        const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : new GoogleGenAI({ vertexai: true, project: process.env.GOOGLE_CLOUD_PROJECT || 'nexoria-project-511405', location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1' });
         const contents = [
             ...historial.map(item => ({
                 role: item.role,
