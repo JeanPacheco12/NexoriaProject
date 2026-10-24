@@ -26,7 +26,7 @@ app.use(cors({
 app.use(express.json());
 
 // Sesiones de usuarios web
-app.set('trust proxy', 1); // Obligatorio para que secure: true funcione detrás del balanceador de Google
+app.set('trust proxy', 1);
 app.use(session({
     store: new PgSession({
         pool: pool,
@@ -34,6 +34,7 @@ app.use(session({
     }),
     name: 'nexoria.sid',
     secret: process.env.SESSION_SECRET,
+    proxy: true, 
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -196,10 +197,9 @@ app.post('/api/auth/logout', requiereAutenticacion, (req, res) => {
         }
 
         res.clearCookie('nexoria.sid', {
-            path: '/',
             httpOnly: true,
-            secure: false,
-            sameSite: 'lax'
+            secure: true,
+            sameSite: 'none'
         });
 
         return res.json({
