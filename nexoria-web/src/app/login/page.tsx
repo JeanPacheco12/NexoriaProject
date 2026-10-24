@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { Eye, EyeOff } from "lucide-react";
 import { NexoriaButton, NexoriaInput } from "@/components/ui";
+import { apiFetch } from "@/lib/apiClient";
 export default function LoginPage() {
   const router = useRouter();
   const [correo, setCorreo] = useState("");
@@ -11,19 +12,14 @@ export default function LoginPage() {
   const [mostrarPassword, setMostrarPassword] = useState(false);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
-  const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
   const iniciarSesion = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (cargando) return;
     setError("");
     setCargando(true);
     try {
-      const response = await fetch(`${API_URL}/api/auth/login`, {
+      const response = await apiFetch("/api/auth/login", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        credentials: "include",
         body: JSON.stringify({
           correo: correo.trim(),
           password

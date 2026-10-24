@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminSidebar from "@/components/layout/AdminSidebar";
 import AdminHeader from "@/components/layout/AdminHeader";
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
+import { apiFetch } from "@/lib/apiClient";
 export default function AdminLayout({
   children,
 }: Readonly<{
@@ -16,9 +16,8 @@ export default function AdminLayout({
     const controller = new AbortController();
     async function verificarSesion() {
       try {
-        const response = await fetch(`${API_URL}/api/auth/me`, {
+        const response = await apiFetch("/api/auth/me", {
           method: "GET",
-          credentials: "include",
           cache: "no-store",
           signal: controller.signal,
         });

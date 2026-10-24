@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
 import { LayoutDashboard, Users, QrCode, LogOut, ArrowRightLeft } from "lucide-react";
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
+import { apiFetch } from "@/lib/apiClient";
 const menuItems = [
   { label: "Inicio", icon: LayoutDashboard, href: "/accesos" },
   { label: "Entrada de residentes", icon: Users, href: "/accesos/residentes/entrada" },
@@ -21,9 +21,8 @@ export default function GaritaLayout({ children }: Readonly<{ children: React.Re
     const controller = new AbortController();
     async function verificarSesion() {
       try {
-        const response = await fetch(`${API_URL}/api/auth/me`, {
+        const response = await apiFetch("/api/auth/me", {
           method: "GET",
-          credentials: "include",
           cache: "no-store",
           signal: controller.signal,
         });
@@ -48,9 +47,8 @@ export default function GaritaLayout({ children }: Readonly<{ children: React.Re
     if (loggingOut) return;
     setLoggingOut(true);
     try {
-      const response = await fetch(`${API_URL}/api/auth/logout`, {
+      const response = await apiFetch("/api/auth/logout", {
         method: "POST",
-        credentials: "include",
       });
       if (!response.ok) throw new Error("No se pudo cerrar sesión");
       setAuthorized(false);

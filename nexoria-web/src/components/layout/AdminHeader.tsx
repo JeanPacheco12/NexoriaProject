@@ -13,7 +13,7 @@ import {
   UserRound,
   Wrench,
 } from "lucide-react";
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
+import { apiFetch } from "@/lib/apiClient";
 const NOTIFICATION_INTERVAL = 15000;
 type AdminProfile = {
   nombre: string;
@@ -61,15 +61,13 @@ export default function AdminHeader() {
   const cargarDatos = useCallback(async (signal?: AbortSignal) => {
     try {
       const [profileResponse, configResponse] = await Promise.all([
-        fetch(`${API_URL}/api/perfil`, {
+        apiFetch("/api/perfil", {
           method: "GET",
-          credentials: "include",
           cache: "no-store",
           signal,
         }),
-        fetch(`${API_URL}/api/configuracion`, {
+        apiFetch("/api/configuracion", {
           method: "GET",
-          credentials: "include",
           cache: "no-store",
           signal,
         }),
@@ -107,9 +105,8 @@ export default function AdminHeader() {
     const sequence = ++notificationSequenceRef.current;
     if (!silent) setNotificationsLoading(true);
     try {
-      const response = await fetch(`${API_URL}/api/notificaciones`, {
+      const response = await apiFetch("/api/notificaciones", {
         method: "GET",
-        credentials: "include",
         cache: "no-store",
         signal: controller.signal,
       });
@@ -200,9 +197,8 @@ export default function AdminHeader() {
     try {
       setProcessingNotification(true);
       setNotificationsError("");
-      const response = await fetch(`${API_URL}/api/notificaciones/${id}/leida`, {
+      const response = await apiFetch(`/api/notificaciones/${id}/leida`, {
         method: "PATCH",
-        credentials: "include",
       });
       const data = await response.json();
       if (!response.ok) {
@@ -230,9 +226,8 @@ export default function AdminHeader() {
     try {
       setProcessingNotification(true);
       setNotificationsError("");
-      const response = await fetch(`${API_URL}/api/notificaciones/leer-todas`, {
+      const response = await apiFetch("/api/notificaciones/leer-todas", {
         method: "PATCH",
-        credentials: "include",
       });
       const data = await response.json();
       if (!response.ok) {
@@ -270,9 +265,8 @@ export default function AdminHeader() {
     setLoggingOut(true);
     setLogoutError("");
     try {
-      const response = await fetch(`${API_URL}/api/auth/logout`, {
+      const response = await apiFetch("/api/auth/logout", {
         method: "POST",
-        credentials: "include",
       });
       if (!response.ok) {
         throw new Error("No se pudo cerrar la sesión. Intenta nuevamente.");
