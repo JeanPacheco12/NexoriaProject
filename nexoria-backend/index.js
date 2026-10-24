@@ -26,6 +26,7 @@ app.use(cors({
 app.use(express.json());
 
 // Sesiones de usuarios web
+app.set('trust proxy', 1); // Obligatorio para que secure: true funcione detrás del balanceador de Google
 app.use(session({
     store: new PgSession({
         pool: pool,
@@ -37,8 +38,8 @@ app.use(session({
     saveUninitialized: false,
     cookie: {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+        secure: true,
+        sameSite: 'none',
         maxAge: 1000 * 60 * 60 * 8
     }
 }));
