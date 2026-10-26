@@ -119,12 +119,12 @@ export default function ResidenteReservasPage() {
 
     setSaving(true);
     try {
-      const res = await apiFetch('/api/residente/reservas', {
+      const res = await apiFetch('/api/reservas', {
         method: 'POST',
         body: JSON.stringify({
           id_amenidad: idAmenidad,
-          fecha_inicio: inicio.toISOString(),
-          fecha_fin: fin.toISOString(),
+          fecha_inicio: `${fechaInicio}:00`,
+          fecha_fin: `${fechaFin}:00`,
         }),
       });
 

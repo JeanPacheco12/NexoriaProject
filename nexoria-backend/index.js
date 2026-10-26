@@ -179,12 +179,55 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // Consultar sesión
-app.get('/api/auth/me', requiereAutenticacion, (req, res) => {
-    res.json({
-        autenticado: true,
-        usuario: req.session.usuario
-    });
+app.get('/api/auth/me', requiereAutenticacion, async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const resultado = await pool.query(
+            `SELECT
+                u.id_usuario,
+                u.id_condominio,
+                u.nombre,
+                u.apellido,
+                u.correo,
+                u.telefono,
+                u.rol_usuario,
+                (
+                    SELECT STRING_AGG(
+                        a.numero_identificador,
+                        ', ' ORDER BY a.numero_identificador
+                    )
+                    FROM residente_apartamento ra
+                    INNER JOIN apartamento a
+                        ON a.id_apartamento = ra.id_apartamento
+                    WHERE ra.id_residente = u.id_usuario
+                      AND a.id_condominio = u.id_condominio
+                      AND ra.fecha_ingreso <= CURRENT_DATE
+                      AND ra.fecha_salida IS NULL
+                ) AS numero_identificador
+            FROM usuario u
+            WHERE u.id_usuario = $1
+              AND u.id_condominio = $2
+              AND u.estado = 'ACTIVO'
+            LIMIT 1`,
+            [id_usuario, id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(401).json({
+                error: 'Usuario no disponible'
+            });
+        }
+        return res.json({
+            autenticado: true,
+            usuario: resultado.rows[0]
+        });
+    } catch (error) {
+        console.error('Error al consultar sesión:', error);
+        return res.status(500).json({
+            error: 'No se pudo consultar la información del usuario'
+        });
+    }
 });
+
 
 
 // ==========================================
@@ -1305,7 +1348,7 @@ app.put('/api/residentes/:id/propiedad', requiereRol('ADMIN'), async (req, res) 
 
 
 // Obtener amenidades del condominio
-app.get('/api/amenidades', requiereRol('ADMIN'), async (req, res) => {
+app.get('/api/amenidades', requiereRol('ADMIN', 'RESIDENTE'), async (req, res) => {
     try {
         const idCondominio = req.session.usuario.id_condominio;
 
@@ -7079,56 +7122,34 @@ app.post('/api/residente/visitas', async (req, res) => {
 });
 
 // Endpoint para que el residente solicite una reserva de amenidad
-app.post('/api/residente/reservas', async (req, res) => {
+app.get('/api/residente/reservas', requiereRol('RESIDENTE'), async (req, res) => {
     try {
-        if (!req.session || !req.session.usuario) {
-            return res.status(401).json({ error: 'No autorizado' });
-        }
-
-        const { id_usuario } = req.session.usuario;
-        const { id_amenidad, fecha_reserva } = req.body;
-
-        // 1. Buscamos el id_residente correcto
-        let id_residente_db = id_usuario; 
-        try {
-            const resRes = await pool.query(`SELECT id_residente FROM residente WHERE id_usuario = $1 LIMIT 1`, [id_usuario]);
-            if (resRes.rows.length > 0) {
-                id_residente_db = resRes.rows[0].id_residente;
-            }
-        } catch (e) {
-            console.log("Aviso: Usando ID por defecto para reserva.");
-        }
-
-        // 2. Insertamos la reserva (Calculando un par de horas de duración por defecto para la demo)
-        const fechaInicio = fecha_reserva ? new Date(fecha_reserva) : new Date();
-        const fechaFin = new Date(fechaInicio.getTime() + 2 * 60 * 60 * 1000); // Le sumamos 2 horas
-
-        const queryInsert = `
-            INSERT INTO reserva (id_residente, id_amenidad, fecha_inicio, fecha_fin, estado_reserva)
-            VALUES ($1, $2, $3, $4, $5)
-            RETURNING id_reserva, estado_reserva;
-        `;
-
-        const valores = [
-            id_residente_db,
-            id_amenidad || 1, 
-            fechaInicio,
-            fechaFin,
-            'PENDIENTE' 
-        ];
-
-        const resultado = await pool.query(queryInsert, valores);
-
-        return res.status(201).json({
-            mensaje: 'Reserva solicitada con éxito',
-            reserva: resultado.rows[0]
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const resultado = await pool.query(
+            `SELECT
+                r.id_reserva,
+                r.id_amenidad,
+                r.estado_reserva,
+                TO_CHAR(r.fecha_inicio, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha_inicio,
+                TO_CHAR(r.fecha_fin, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha_fin,
+                a.nombre_amenidad
+            FROM reserva r
+            INNER JOIN amenidad a
+                ON a.id_amenidad = r.id_amenidad
+            WHERE r.id_residente = $1
+              AND a.id_condominio = $2
+            ORDER BY r.fecha_inicio DESC`,
+            [id_usuario, id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al consultar reservas del residente:', error);
+        return res.status(500).json({
+            error: 'No se pudieron consultar las reservas'
         });
-
-    } catch (err) {
-        console.error('Error al registrar la reserva:', err.message);
-        return res.status(500).json({ error: 'Error interno de base de datos en reservas' });
     }
 });
+
 
 // Endpoint para LEER las reservas del residente
 app.get('/api/residente/reservas', async (req, res) => {
