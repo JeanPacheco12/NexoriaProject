@@ -12,7 +12,6 @@ const crypto = require('node:crypto');
 const session = require('express-session');
 const PgSession = require('connect-pg-simple')(session);
 const app = express();
-const crypto = require('crypto');
 
 // Middlewares
 const origenesPermitidos = (process.env.CORS_ORIGIN ||
