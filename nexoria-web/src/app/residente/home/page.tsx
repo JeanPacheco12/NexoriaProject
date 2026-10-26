@@ -21,7 +21,7 @@ const QUICK_ACTIONS = [
   {
     label: 'Generar QR de Visita',
     description: 'Invita a un visitante autorizado',
-    href: '/residente/visitas/qr',
+    href: '/residente/visitas', // <-- Apunta a la página principal de visitas que sí existe
     icon: QrCode,
     iconBg: 'bg-blue-50',
     iconColor: 'text-blue-600',
@@ -29,7 +29,7 @@ const QUICK_ACTIONS = [
   {
     label: 'Reservar Amenidad',
     description: 'Salón, cancha o auditorio',
-    href: '/residente/reservas/nueva',
+    href: '/residente/reservas', // <-- Apunta a la página de reservas que sí existe
     icon: CalendarDays,
     iconBg: 'bg-indigo-50',
     iconColor: 'text-indigo-600',
@@ -37,7 +37,7 @@ const QUICK_ACTIONS = [
   {
     label: 'Reportar Incidencia',
     description: 'Falla o daño en el condominio',
-    href: '/residente/incidencias/nueva',
+    href: '/residente/perfil', // <-- O puedes redirigirlo temporalmente a perfil o crear su vista de incidencias
     icon: Wrench,
     iconBg: 'bg-amber-50',
     iconColor: 'text-amber-600',
