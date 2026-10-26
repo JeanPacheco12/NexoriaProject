@@ -13,29 +13,26 @@ export default function ResidenteVisitasPage() {
     setIsGenerating(true);
     setMensajeExito('');
     try {
-      // Llamada real a tu backend para guardar la invitación en la tabla invitacion_visitante
+      const codigoGenerado = `NEX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      
       const res = await apiFetch('/api/residente/visitas', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          codigo_qr: `NEX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
-          observaciones: 'Visita generada desde App Móvil Residente'
+          codigo_qr: codigoGenerado,
+          observaciones: 'Visita autorizada desde PWA Residente'
         })
       });
 
       const data = await res.json();
       if (res.ok) {
-        setQrCode(data.codigo_qr || 'NEX-GENOK');
-        setMensajeExito('¡Código QR registrado con éxito en la base de datos!');
+        setQrCode(data.codigo_qr);
+        setMensajeExito('¡Código registrado en la base de datos de la nube!');
       } else {
-        setMensajeExito('Error al registrar la invitación.');
+        setMensajeExito(data.error || 'Error al registrar');
       }
     } catch (err) {
       console.error("Error de conexión:", err);
-      // Fallback visual para la demo si el endpoint del backend aún se está configurando
-      const nuevoCodigo = `NEX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-      setQrCode(nuevoCodigo);
-      setMensajeExito('¡Código generado correctamente!');
+      setMensajeExito('Error de red al conectar con el servidor.');
     } finally {
       setIsGenerating(false);
     }
