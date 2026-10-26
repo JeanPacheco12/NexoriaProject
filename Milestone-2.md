@@ -68,29 +68,50 @@ Para la presentación final del proyecto, la arquitectura integra **7 servicios 
 
 ```mermaid
 flowchart TD
-    subgraph CLIENTE["Cliente / Interfaces de NEXORIA"]
-        A["Aplicación Web y Móvil / Cliente API"]
+    subgraph CLIENTES["Usuarios e interfaces NEXORIA"]
+        ADM["Administrador"]
+        RES["Residente - PWA"]
+        GAR["Guardia - Garita"]
     end
-    subgraph PIPELINE["Canal de CI/CD"]
-        GH["GitHub Repository"] -->|Push / Trigger| CB["GCP Cloud Build"]
-        CB -->|Publica imagen Docker| AR["Artifact Registry"]
+
+    subgraph VERCEL["Vercel - Frontend"]
+        WEB["Next.js - Aplicación Web y PWA"]
+        API["apiFetch - Cliente HTTP"]
+        WEB --> API
     end
+
     subgraph GCP["Google Cloud Platform"]
-        B["Backend Node.js / Cloud Run"]
-        C[("Cloud SQL / PostgreSQL")]
-        S["Cloud Storage / Documentos"]
-        V["Vertex AI / Gemini - Pendiente de implementar"]
-        IAM["Cloud IAM / Cuenta de servicio"]
-        M["Cloud Monitoring / Alertas"]
+        RUN["Cloud Run - API Node.js / Express"]
+        SQL[("Cloud SQL - PostgreSQL")]
+        GCS["Cloud Storage - Archivos y QR"]
+        AI["Vertex AI - Gemini"]
+        IAM["Cloud IAM - Identidad y permisos"]
+        MON["Cloud Monitoring - Métricas y alertas"]
     end
-    A -->|HTTPS / API REST| B
-    CB -->|Despliega nueva revisión| B
-    AR -.->|Imagen del contenedor| B
-    B -->|Consultas PostgreSQL| C
-    B -->|Gestión de archivos| S
-    B -.->|Integración futura de IA| V
-    IAM -.->|Identidad y permisos| B
-    B -.->|Métricas y registros| M
+
+    subgraph AWS["Amazon Web Services"]
+        REK["AWS Rekognition - Reconocimiento de placas"]
+    end
+
+    subgraph CICD["Integración y despliegue continuo"]
+        GIT["GitHub - Repositorio"] -->|"Push / Trigger"| BUILD["Cloud Build"]
+        BUILD -->|"Publica imagen"| REG["Artifact Registry"]
+    end
+
+    ADM --> WEB
+    RES --> WEB
+    GAR --> WEB
+    API -->|"HTTPS / API REST / Cookies"| RUN
+
+    RUN <-->|"Datos y sesiones"| SQL
+    RUN <-->|"Archivos y códigos QR"| GCS
+    RUN -->|"Consultas IA"| AI
+    RUN -->|"Reconocimiento de placas"| REK
+
+    BUILD -->|"Nueva revisión"| RUN
+    REG -.->|"Imagen de contenedor"| RUN
+    IAM -.->|"Permisos"| RUN
+    RUN -.->|"Métricas"| MON
 ```
 
 Nota: Artifact Registry forma parte del flujo CI/CD. Vertex AI es una integración planificada y todavía no está implementada.
