@@ -7130,6 +7130,38 @@ app.post('/api/residente/reservas', async (req, res) => {
     }
 });
 
+// Endpoint para LEER las reservas del residente
+app.get('/api/residente/reservas', async (req, res) => {
+    try {
+        if (!req.session || !req.session.usuario) {
+            return res.status(401).json({ error: 'No autorizado' });
+        }
+
+        const { id_usuario } = req.session.usuario;
+        
+        let id_residente_db = id_usuario; 
+        try {
+            const resRes = await pool.query(`SELECT id_residente FROM residente WHERE id_usuario = $1 LIMIT 1`, [id_usuario]);
+            if (resRes.rows.length > 0) {
+                id_residente_db = resRes.rows[0].id_residente;
+            }
+        } catch(e) {}
+
+        // Buscamos las reservas activas de este residente
+        const query = `
+            SELECT id_amenidad, estado_reserva 
+            FROM reserva 
+            WHERE id_residente = $1
+        `;
+        const resultado = await pool.query(query, [id_residente_db]);
+
+        return res.status(200).json(resultado.rows);
+    } catch (err) {
+        console.error('Error al leer reservas:', err.message);
+        return res.status(500).json({ error: 'Error interno al leer reservas' });
+    }
+});
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { apiFetch } from '@/lib/apiClient';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   CalendarDays,
   Trophy,
@@ -80,8 +80,37 @@ const STATUS_STYLES: Record<AmenityStatus, string> = {
 export default function ResidenteReservasPage() {
   const [amenities, setAmenities] = useState<Amenity[]>(AMENITIES);
 
+  // 1. Efecto para leer las reservas desde la base de datos al cargar la página
+  useEffect(() => {
+    const fetchMisReservas = async () => {
+      try {
+        const res = await apiFetch('/api/residente/reservas');
+        if (res.ok) {
+          const misReservas = await res.json();
+          
+          setAmenities(prev => prev.map(amenidad => {
+            const dbId = amenidad.id === 'salon-social' ? 1 : amenidad.id === 'cancha-futbol' ? 2 : 3;
+            const reservaEncontrada = misReservas.find((r: any) => r.id_amenidad === dbId);
+            
+            if (reservaEncontrada) {
+              const estadoVisual = reservaEncontrada.estado_reserva === 'PENDIENTE' ? 'Solicitada' 
+                                 : reservaEncontrada.estado_reserva === 'CONFIRMADA' ? 'Ocupada' 
+                                 : amenidad.status;
+              return { ...amenidad, status: estadoVisual };
+            }
+            return amenidad;
+          }));
+        }
+      } catch (error) {
+        console.error("Error cargando reservas:", error);
+      }
+    };
+
+    fetchMisReservas();
+  }, []);
+
+  // 2. Función para guardar una nueva reserva
   const handleReserve = async (id: string) => {
-    // Mapeo rápido de texto a IDs numéricos para la base de datos (Demo)
     const dbAmenityId = id === 'salon-social' ? 1 : id === 'cancha-futbol' ? 2 : 3;
 
     try {
@@ -94,7 +123,6 @@ export default function ResidenteReservasPage() {
       });
 
       if (res.ok) {
-        // Actualizamos la tarjeta en pantalla a "Solicitada" (Azul)
         setAmenities((prev) =>
           prev.map((a) => (a.id === id ? { ...a, status: 'Solicitada' } : a))
         );
@@ -109,6 +137,7 @@ export default function ResidenteReservasPage() {
     }
   };
 
+  // 3. Interfaz visual
   return (
     <>
       <header className="bg-gradient-to-br from-blue-600 to-blue-500 px-5 pb-8 pt-8 text-white">
