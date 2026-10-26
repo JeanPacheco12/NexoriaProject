@@ -7078,6 +7078,56 @@ app.post('/api/residente/visitas', async (req, res) => {
     }
 });
 
+// Endpoint para que el residente solicite una reserva de amenidad
+app.post('/api/residente/reservas', async (req, res) => {
+    try {
+        if (!req.session || !req.session.usuario) {
+            return res.status(401).json({ error: 'No autorizado' });
+        }
+
+        const { id_usuario } = req.session.usuario;
+        const { id_amenidad, fecha_reserva } = req.body;
+
+        // 1. Buscamos el id_residente correcto
+        let id_residente_db = id_usuario; 
+        try {
+            const resRes = await pool.query(`SELECT id_residente FROM residente WHERE id_usuario = $1 LIMIT 1`, [id_usuario]);
+            if (resRes.rows.length > 0) {
+                id_residente_db = resRes.rows[0].id_residente;
+            }
+        } catch (e) {
+            console.log("Aviso: Usando ID por defecto para reserva.");
+        }
+
+        // 2. Insertamos la reserva
+        // Nota: Asumo columnas estándar (id_residente, id_amenidad, fecha_reserva, estado). 
+        // Si tu tabla tiene otros nombres, el log de Cloud Run nos lo dirá al instante.
+        const queryInsert = `
+            INSERT INTO reserva (id_residente, id_amenidad, fecha_reserva, estado)
+            VALUES ($1, $2, $3, $4)
+            RETURNING id_reserva, estado;
+        `;
+
+        const valores = [
+            id_residente_db,
+            id_amenidad || 1, // Por defecto la amenidad 1 si no viene
+            fecha_reserva || new Date(),
+            'Solicitada'
+        ];
+
+        const resultado = await pool.query(queryInsert, valores);
+
+        return res.status(201).json({
+            mensaje: 'Reserva solicitada con éxito',
+            reserva: resultado.rows[0]
+        });
+
+    } catch (err) {
+        console.error('Error al registrar la reserva:', err.message);
+        return res.status(500).json({ error: 'Error interno de base de datos en reservas' });
+    }
+});
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 

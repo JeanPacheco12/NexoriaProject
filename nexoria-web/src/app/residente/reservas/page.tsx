@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/apiClient';
 import { useState } from 'react';
 import {
   CalendarDays,
@@ -79,10 +80,33 @@ const STATUS_STYLES: Record<AmenityStatus, string> = {
 export default function ResidenteReservasPage() {
   const [amenities, setAmenities] = useState<Amenity[]>(AMENITIES);
 
-  const handleReserve = (id: string) => {
-    setAmenities((prev) =>
-      prev.map((a) => (a.id === id ? { ...a, status: 'Solicitada' } : a))
-    );
+  const handleReserve = async (id: string) => {
+    // Mapeo rápido de texto a IDs numéricos para la base de datos (Demo)
+    const dbAmenityId = id === 'salon-social' ? 1 : id === 'cancha-futbol' ? 2 : 3;
+
+    try {
+      const res = await apiFetch('/api/residente/reservas', {
+        method: 'POST',
+        body: JSON.stringify({
+          id_amenidad: dbAmenityId,
+          fecha_reserva: new Date().toISOString()
+        })
+      });
+
+      if (res.ok) {
+        // Actualizamos la tarjeta en pantalla a "Solicitada" (Azul)
+        setAmenities((prev) =>
+          prev.map((a) => (a.id === id ? { ...a, status: 'Solicitada' } : a))
+        );
+        alert("¡Reserva guardada exitosamente en la base de datos!");
+      } else {
+        const errorData = await res.json();
+        alert("Error al reservar: " + (errorData.error || "Revisa los logs"));
+      }
+    } catch (err) {
+      console.error("Error de conexión:", err);
+      alert("Error de red al intentar reservar.");
+    }
   };
 
   return (
