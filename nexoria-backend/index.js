@@ -7050,76 +7050,95 @@ app.post('/api/accesos/vehiculos/reconocer-placa',
 );
 
 // Endpoint para que el residente genere y guarde una invitación de visita
-app.post('/api/residente/visitas', async (req, res) => {
+
+app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) => {
     try {
-        if (!req.session || !req.session.usuario) {
-            return res.status(401).json({ error: 'No autorizado' });
-        }
-
         const { id_usuario, id_condominio } = req.session.usuario;
-        const { codigo_qr, observaciones } = req.body || {};
+        const { observaciones } = req.body || {};
 
-        if (!codigo_qr) {
-            return res.status(400).json({ error: 'El código QR es obligatorio' });
+        const resultadoResidente = await pool.query(
+            `SELECT
+                ra.id_residente,
+                ra.id_apartamento
+             FROM residente_apartamento ra
+             INNER JOIN apartamento a
+                ON a.id_apartamento = ra.id_apartamento
+             INNER JOIN usuario u
+                ON u.id_usuario = ra.id_residente
+             WHERE ra.id_residente = $1
+               AND a.id_condominio = $2
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'RESIDENTE'
+               AND u.estado = 'ACTIVO'
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             ORDER BY ra.fecha_ingreso DESC, ra.id_apartamento
+             LIMIT 1`,
+            [id_usuario, id_condominio]
+        );
+
+        if (resultadoResidente.rows.length === 0) {
+            return res.status(404).json({
+                error: 'El residente no tiene una propiedad activa asignada'
+            });
         }
 
-        // 1. Salvavidas para la demo: Valores por defecto seguros (los que vimos en tu PGAdmin)
-        let id_residente_db = id_usuario; 
-        let id_apartamento_db = 2; 
+        const { id_residente, id_apartamento } = resultadoResidente.rows[0];
 
-        // 2. Buscamos en las tablas correctas (residente y residente_apartamento)
-        try {
-            const resRes = await pool.query(`SELECT id_residente FROM residente WHERE id_usuario = $1 LIMIT 1`, [id_usuario]);
-            if (resRes.rows.length > 0) {
-                id_residente_db = resRes.rows[0].id_residente;
-                
-                const resApt = await pool.query(`SELECT id_apartamento FROM residente_apartamento WHERE id_residente = $1 LIMIT 1`, [id_residente_db]);
-                if (resApt.rows.length > 0) {
-                    id_apartamento_db = resApt.rows[0].id_apartamento;
-                }
-            }
-        } catch (e) {
-            console.log("Aviso: Problema al consultar residente_apartamento, usando defaults de demo.");
-        }
+        // Token original: se entrega a la PWA para generar el QR.
+        const tokenOriginal = crypto.randomBytes(32).toString('hex');
+
+        // Hash: únicamente este valor se almacena en Cloud SQL.
+        const tokenHash = crypto
+            .createHash('sha256')
+            .update(tokenOriginal)
+            .digest('hex');
 
         const fechaInicio = new Date();
-        const fechaVencimiento = new Date(Date.now() + 12 * 60 * 60 * 1000);
+        const fechaVencimiento = new Date(
+            Date.now() + 12 * 60 * 60 * 1000
+        );
 
-        // Convertimos el código corto en un Hash SHA-256 de 64 caracteres para que la DB lo acepte
-        const qr_hash_seguro = crypto.createHash('sha256').update(codigo_qr).digest('hex');
-
-        // 3. Inserción real
-        const queryInsert = `
-            INSERT INTO invitacion_visitante 
-            (id_residente, id_apartamento, id_condominio, nombre_visitante, qr_token_hash, fecha_inicio, fecha_vencimiento)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            RETURNING id_invitacion, qr_token_hash;
-        `;
-
-        // Aquí mandamos el qr_hash_seguro en lugar del codigo_qr
-        const valores = [
-            id_residente_db,
-            id_apartamento_db,
-            id_condominio,
-            observaciones || 'Visita App Móvil',
-            qr_hash_seguro, 
-            fechaInicio,
-            fechaVencimiento
-        ];
-
-        const resultado = await pool.query(queryInsert, valores);
+        const resultado = await pool.query(
+            `INSERT INTO invitacion_visitante
+                (
+                    id_residente,
+                    id_apartamento,
+                    id_condominio,
+                    nombre_visitante,
+                    qr_token_hash,
+                    fecha_inicio,
+                    fecha_vencimiento
+                )
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING id_invitacion`,
+            [
+                id_residente,
+                id_apartamento,
+                id_condominio,
+                typeof observaciones === 'string' && observaciones.trim()
+                    ? observaciones.trim()
+                    : 'Visitante autorizado',
+                tokenHash,
+                fechaInicio,
+                fechaVencimiento
+            ]
+        );
 
         return res.status(201).json({
-            mensaje: 'Invitación creada y guardada con éxito',
-            codigo_qr: resultado.rows[0].qr_token_hash,
+            mensaje: 'Invitación creada correctamente',
+            codigo_qr: tokenOriginal,
             id_invitacion: resultado.rows[0].id_invitacion
         });
 
-    } catch (err) {
-        console.error('Error al registrar la visita:', err.message);
-        return res.status(500).json({ error: 'Error interno de base de datos' });
+    } catch (error) {
+        console.error('Error al generar invitación:', error);
+        return res.status(500).json({
+            error: 'No se pudo generar la invitación'
+        });
     }
 });
+
 
 // Endpoint para que el residente solicite una reserva de amenidad
 app.get('/api/residente/reservas', requiereRol('RESIDENTE'), async (req, res) => {
