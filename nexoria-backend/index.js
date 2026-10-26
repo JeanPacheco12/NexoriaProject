@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const session = require('express-session');
 const PgSession = require('connect-pg-simple')(session);
 const app = express();
+const crypto = require('crypto');
 
 // Middlewares
 const origenesPermitidos = (process.env.CORS_ORIGIN ||
@@ -7042,6 +7043,9 @@ app.post('/api/residente/visitas', async (req, res) => {
         const fechaInicio = new Date();
         const fechaVencimiento = new Date(Date.now() + 12 * 60 * 60 * 1000);
 
+        // Convertimos el código corto en un Hash SHA-256 de 64 caracteres para que la DB lo acepte
+        const qr_hash_seguro = crypto.createHash('sha256').update(codigo_qr).digest('hex');
+
         // 3. Inserción real
         const queryInsert = `
             INSERT INTO invitacion_visitante 
@@ -7050,12 +7054,13 @@ app.post('/api/residente/visitas', async (req, res) => {
             RETURNING id_invitacion, qr_token_hash;
         `;
 
+        // Aquí mandamos el qr_hash_seguro en lugar del codigo_qr
         const valores = [
             id_residente_db,
             id_apartamento_db,
             id_condominio,
             observaciones || 'Visita App Móvil',
-            codigo_qr,
+            qr_hash_seguro, 
             fechaInicio,
             fechaVencimiento
         ];
