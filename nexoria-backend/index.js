@@ -7006,6 +7006,66 @@ app.post('/api/accesos/vehiculos/reconocer-placa',
     }
 );
 
+// Endpoint para que el residente genere y guarde una invitación de visita
+app.post('/api/residente/visitas', async (req, res) => {
+    try {
+        // Validamos que el usuario haya iniciado sesión y sea residente
+        if (!req.session || !req.session.usuario) {
+            return res.status(401).json({ error: 'No autorizado' });
+        }
+
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const { codigo_qr, observaciones } = req.body || {};
+
+        if (!codigo_qr) {
+            return res.status(400).json({ error: 'El código QR es obligatorio' });
+        }
+
+        // Buscamos el id_apartamento asociado a este residente en la base de datos
+        const resApartamento = await pool.query(
+            `SELECT id_apartamento FROM residente WHERE id_usuario = $1 LIMIT 1`,
+            [id_usuario]
+        );
+        
+        // Si no tiene apartamento amarrado, asignamos uno por defecto (ej. el 1 o el que tenga)
+        const id_apartamento = resApartamento.rows.length > 0 ? resApartamento.rows[0].id_apartamento : 1;
+
+        // Fechas por defecto: vigente desde hoy por las próximas 12 horas
+        const fechaInicio = new Date();
+        const fechaVencimiento = new Date(Date.now() + 12 * 60 * 60 * 1000);
+
+        // Insertamos el registro real en la tabla invitacion_visitante
+        const queryInsert = `
+            INSERT INTO invitacion_visitante 
+            (id_residente, id_apartamento, id_condominio, nombre_visitante, qr_token_hash, fecha_inicio, fecha_vencimiento)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING id_invitacion, qr_token_hash, fecha_creacion;
+        `;
+
+        const valores = [
+            id_usuario,
+            id_apartamento,
+            id_condominio,
+            observaciones || 'Visita App Móvil',
+            codigo_qr,
+            fechaInicio,
+            fechaVencimiento
+        ];
+
+        const resultado = await pool.query(queryInsert, valores);
+
+        return res.status(201).json({
+            mensaje: 'Invitación creada y guardada con éxito',
+            codigo_qr: resultado.rows[0].qr_token_hash,
+            id_invitacion: resultado.rows[0].id_invitacion
+        });
+
+    } catch (err) {
+        console.error('Error al registrar la visita:', err);
+        return res.status(500).json({ error: 'Error interno al registrar la visita' });
+    }
+});
+
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
 
