@@ -7099,20 +7099,22 @@ app.post('/api/residente/reservas', async (req, res) => {
             console.log("Aviso: Usando ID por defecto para reserva.");
         }
 
-        // 2. Insertamos la reserva
-        // Nota: Asumo columnas estándar (id_residente, id_amenidad, fecha_reserva, estado). 
-        // Si tu tabla tiene otros nombres, el log de Cloud Run nos lo dirá al instante.
+        // 2. Insertamos la reserva (Calculando un par de horas de duración por defecto para la demo)
+        const fechaInicio = fecha_reserva ? new Date(fecha_reserva) : new Date();
+        const fechaFin = new Date(fechaInicio.getTime() + 2 * 60 * 60 * 1000); // Le sumamos 2 horas
+
         const queryInsert = `
-            INSERT INTO reserva (id_residente, id_amenidad, fecha_reserva, estado)
-            VALUES ($1, $2, $3, $4)
-            RETURNING id_reserva, estado;
+            INSERT INTO reserva (id_residente, id_amenidad, fecha_inicio, fecha_fin, estado_reserva)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING id_reserva, estado_reserva;
         `;
 
         const valores = [
             id_residente_db,
-            id_amenidad || 1, // Por defecto la amenidad 1 si no viene
-            fecha_reserva || new Date(),
-            'Solicitada'
+            id_amenidad || 1, 
+            fechaInicio,
+            fechaFin,
+            'SOLICITADA' // Usamos mayúsculas para mantener el estándar que vi en tu captura (CONFIRMADA)
         ];
 
         const resultado = await pool.query(queryInsert, valores);
