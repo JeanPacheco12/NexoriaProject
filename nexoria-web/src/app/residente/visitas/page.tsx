@@ -1,38 +1,61 @@
+
 'use client';
 
 import { useState } from 'react';
-import { DoorOpen, QrCode, ScanLine, ShieldCheck } from 'lucide-react';
-import { apiFetch } from '@/lib/apiClient'; // Tu cliente centralizado
+import { DoorOpen, QrCode, ShieldCheck } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { apiFetch } from '@/lib/apiClient';
+
+interface VisitaResponse {
+  codigo_qr?: string;
+  visita?: {
+    codigo_qr?: string;
+  };
+  error?: string;
+  mensaje?: string;
+}
 
 export default function ResidenteVisitasPage() {
-  const [qrCode, setQrCode] = useState('NEX-8F3K2Q7M');
+  const [qrCode, setQrCode] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [mensajeExito, setMensajeExito] = useState('');
+  const [mensaje, setMensaje] = useState('');
+  const [error, setError] = useState(false);
 
   const generateQrCode = async () => {
     setIsGenerating(true);
-    setMensajeExito('');
+    setMensaje('');
+    setError(false);
+
     try {
-      const codigoGenerado = `NEX-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-      
+      const codigoGenerado = `NEX-${crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`;
+
       const res = await apiFetch('/api/residente/visitas', {
         method: 'POST',
         body: JSON.stringify({
           codigo_qr: codigoGenerado,
-          observaciones: 'Visita autorizada desde PWA Residente'
-        })
+          observaciones: 'Visita autorizada desde PWA Residente',
+        }),
       });
 
-      const data = await res.json();
-      if (res.ok) {
-        setQrCode(data.codigo_qr);
-        setMensajeExito('¡Código registrado en la base de datos de la nube!');
-      } else {
-        setMensajeExito(data.error || 'Error al registrar');
+      const data: VisitaResponse = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        throw new Error(data.error || data.mensaje || 'No se pudo registrar la visita');
       }
+
+      const codigoConfirmado =
+        data.codigo_qr || data.visita?.codigo_qr;
+
+      if (!codigoConfirmado) {
+        throw new Error('El servidor no devolvió un código QR confirmado');
+      }
+
+      setQrCode(codigoConfirmado);
+      setMensaje('Código de visita registrado correctamente');
     } catch (err) {
-      console.error("Error de conexión:", err);
-      setMensajeExito('Error de red al conectar con el servidor.');
+      console.error('Error generando QR:', err);
+      setMensaje(err instanceof Error ? err.message : 'Error de conexión');
+      setError(true);
     } finally {
       setIsGenerating(false);
     }
@@ -47,28 +70,51 @@ export default function ResidenteVisitasPage() {
           </div>
           <div>
             <h1 className="text-2xl font-bold">Visitas</h1>
-            <p className="text-sm text-blue-100">Genera códigos QR para visitantes</p>
+            <p className="text-sm text-blue-100">
+              Genera códigos QR para visitantes
+            </p>
           </div>
         </div>
       </header>
 
       <div className="mx-auto w-full max-w-[430px] space-y-6 px-4 pt-6">
-        <div className="rounded-3xl bg-white p-6 shadow-sm text-center">
+        <div className="rounded-3xl bg-white p-6 text-center shadow-sm">
           <div className="mx-auto flex aspect-square w-48 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50">
-            <QrCode className="h-28 w-28 text-blue-600" />
+            {qrCode ? (
+              <QRCodeSVG
+                value={qrCode}
+                size={165}
+                level="H"
+                marginSize={1}
+              />
+            ) : (
+              <QrCode className="h-28 w-28 text-blue-600" />
+            )}
           </div>
 
           <p className="mt-4 text-xs font-medium uppercase tracking-widest text-slate-400">
-            Código de visita activo
-          </p>
-          <p className="mt-1 text-xl font-bold tracking-widest text-slate-900">
-            {qrCode}
+            {qrCode ? 'Código de visita registrado' : 'Nuevo código de visita'}
           </p>
 
-          {mensajeExito && (
-            <p className="mt-3 text-xs font-semibold text-emerald-600 bg-emerald-50 py-2 rounded-xl">
-              {mensajeExito}
+          <p className="mt-1 break-all text-lg font-bold tracking-wider text-slate-900">
+            {qrCode || 'Sin código generado'}
+          </p>
+
+          {mensaje && (
+            <p className={`mt-3 rounded-xl px-3 py-2 text-xs font-semibold ${
+              error
+                ? 'bg-rose-50 text-rose-600'
+                : 'bg-emerald-50 text-emerald-600'
+            }`}>
+              {mensaje}
             </p>
+          )}
+
+          {qrCode && !error && (
+            <div className="mt-4 flex items-center justify-center gap-2 text-xs text-emerald-600">
+              <ShieldCheck className="h-4 w-4" />
+              Código registrado en NEXORIA
+            </div>
           )}
 
           <button
