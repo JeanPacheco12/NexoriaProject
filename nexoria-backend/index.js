@@ -7114,7 +7114,7 @@ app.post('/api/residente/reservas', async (req, res) => {
             id_amenidad || 1, 
             fechaInicio,
             fechaFin,
-            'SOLICITADA' // Usamos mayúsculas para mantener el estándar que vi en tu captura (CONFIRMADA)
+            'PENDIENTE' 
         ];
 
         const resultado = await pool.query(queryInsert, valores);
