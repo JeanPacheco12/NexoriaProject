@@ -126,14 +126,18 @@ app.post('/api/auth/login', async (req, res) => {
                 error: 'Usuario inactivo'
             });
         }
-        if (!['ADMIN', 'GUARDIA'].includes(usuario.rol_usuario)) {
+        if (!['ADMIN', 'GUARDIA', 'RESIDENTE'].includes(usuario.rol_usuario)) {
             return res.status(403).json({
-                error: 'Usuario sin acceso al sistema web'
+                error: 'Usuario sin acceso al sistema'
             });
         }
-        const destino = usuario.rol_usuario === 'ADMIN'
-            ? '/dashboard'
-            : '/accesos';
+
+        let destino = '/dashboard';
+        if (usuario.rol_usuario === 'GUARDIA') {
+            destino = '/accesos';
+        } else if (usuario.rol_usuario === 'RESIDENTE') {
+            destino = '/residente/home';
+        }
         req.session.regenerate((error) => {
             if (error) {
                 console.error('Error al regenerar sesión:', error);
