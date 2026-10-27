@@ -30,16 +30,14 @@ export default function LoginPage() {
         setError(data.error || "No se pudo iniciar sesión");
         return;
       }
-      if (!["ADMIN", "GUARDIA", "RESIDENTE"].includes(data.usuario?.rol_usuario)) {
-        setError("El usuario no tiene permisos para acceder");
+      if (!["ADMIN", "GUARDIA"].includes(data.usuario?.rol_usuario)) {
+        setError("Acceso exclusivo para administradores y personal de garita");
         return;
       }
       // Redirigimos según el rol
-      let destino = "/dashboard"; // default
+      let destino = "/dashboard";
       if (data.usuario.rol_usuario === "GUARDIA") {
         destino = "/accesos";
-      } else if (data.usuario.rol_usuario === "RESIDENTE") {
-        destino = "/residente/home";
       }
       router.replace(destino);
       router.refresh();
