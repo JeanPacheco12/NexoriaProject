@@ -22,14 +22,14 @@ type RespuestaSesion = {
 };
 const servicios = [
   { titulo: "Visitantes QR", descripcion: "Autorizá el ingreso de tus visitas", icono: QrCode, fondo: "bg-blue-50", color: "text-blue-700", ruta: "/visitas" },
-  { titulo: "Reservaciones", descripcion: "Reservá las amenidades disponibles", icono: CalendarDays, fondo: "bg-violet-50", color: "text-violet-700", ruta: null },
+  { titulo: "Reservaciones", descripcion: "Reservá las amenidades disponibles", icono: CalendarDays, fondo: "bg-violet-50", color: "text-violet-700", ruta: "/reservas" },
   { titulo: "Mis pagos", descripcion: "Consultá tu estado de cuenta", icono: Wallet, fondo: "bg-emerald-50", color: "text-emerald-700", ruta: null },
   { titulo: "Mi perfil", descripcion: "Consultá tus datos personales", icono: UserRound, fondo: "bg-orange-50", color: "text-orange-700", ruta: null }
 ];
 const navegacion = [
   { titulo: "Inicio", icono: House, ruta: "/home" },
   { titulo: "Visitas", icono: QrCode, ruta: "/visitas" },
-  { titulo: "Reservas", icono: CalendarDays, ruta: null },
+  { titulo: "Reservas", icono: CalendarDays, ruta: "/reservas" },
   { titulo: "Perfil", icono: UserRound, ruta: null }
 ];
 export default function HomePage() {

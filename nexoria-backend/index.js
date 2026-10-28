@@ -2691,6 +2691,96 @@ app.get('/api/finanzas/estado-cuenta/:id', requiereRol('ADMIN'), async (req, res
         return res.status(500).json({ error: 'Error al consultar detalle financiero' });
     }
 });
+
+// ==========================================
+// FINANZAS - ESTADO DE CUENTA DEL RESIDENTE
+// ==========================================
+app.get('/api/residente/estado-cuenta', requiereRol('RESIDENTE'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const propiedades = await pool.query(
+            `SELECT a.id_apartamento, a.numero_identificador, a.torre_bloque
+             FROM residente_apartamento ra
+             INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+             WHERE ra.id_residente = $1
+               AND a.id_condominio = $2
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida >= CURRENT_DATE)
+             ORDER BY a.numero_identificador, a.id_apartamento`,
+            [id_usuario, id_condominio]
+        );
+        const idsPropiedades = propiedades.rows.map(fila => fila.id_apartamento);
+        const cargos = await pool.query(
+            `SELECT
+                ec.id_transaccion,
+                ec.id_apartamento,
+                ec.id_reserva,
+                ec.concepto,
+                ec.tipo_cargo,
+                ec.fecha_emision,
+                ec.fecha_vencimiento,
+                ec.estado_pago,
+                ec.monto,
+                COALESCE(pg.pagado, 0) AS pagado,
+                GREATEST(ec.monto - COALESCE(pg.pagado, 0), 0) AS saldo,
+                a.numero_identificador AS propiedad
+             FROM estado_cuenta ec
+             LEFT JOIN apartamento a ON a.id_apartamento = ec.id_apartamento
+             LEFT JOIN reserva r ON r.id_reserva = ec.id_reserva
+             LEFT JOIN amenidad am ON am.id_amenidad = r.id_amenidad
+             LEFT JOIN LATERAL (
+                SELECT SUM(p.monto) AS pagado
+                FROM pago p
+                WHERE p.id_transaccion = ec.id_transaccion
+             ) pg ON TRUE
+             WHERE (
+                ec.id_apartamento = ANY($1::integer[])
+                OR (
+                    ec.id_reserva IS NOT NULL
+                    AND r.id_residente = $2
+                    AND am.id_condominio = $3
+                )
+             )
+             ORDER BY ec.fecha_emision DESC NULLS LAST, ec.id_transaccion DESC`,
+            [idsPropiedades, id_usuario, id_condominio]
+        );
+        const idsTransacciones = cargos.rows.map(fila => fila.id_transaccion);
+        const pagos = await pool.query(
+            `SELECT
+                p.id_pago,
+                p.id_transaccion,
+                p.monto,
+                p.fecha_pago,
+                p.metodo_pago,
+                p.referencia
+             FROM pago p
+             WHERE p.id_transaccion = ANY($1::integer[])
+             ORDER BY p.fecha_pago DESC, p.id_pago DESC`,
+            [idsTransacciones]
+        );
+        const cargosNormalizados = cargos.rows.map(fila => ({
+            ...fila,
+            monto: Number(fila.monto),
+            pagado: Number(fila.pagado),
+            saldo: Number(fila.saldo)
+        }));
+        return res.json({
+            propiedades: propiedades.rows,
+            cargos: cargosNormalizados,
+            pagos: pagos.rows.map(fila => ({
+                ...fila,
+                monto: Number(fila.monto)
+            })),
+            saldo_total: cargosNormalizados.reduce((total, cargo) => total + cargo.saldo, 0)
+        });
+    } catch (error) {
+        console.error('Error al consultar estado de cuenta del residente:', error);
+        return res.status(500).json({
+            error: 'No se pudo consultar el estado de cuenta'
+        });
+    }
+});
+
 // ==========================================
 // FINANZAS - REGISTRAR CUOTA O MULTA
 // ==========================================
