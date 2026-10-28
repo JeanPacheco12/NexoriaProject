@@ -7050,12 +7050,15 @@ app.post('/api/accesos/vehiculos/reconocer-placa',
 );
 
 // Endpoint para que el residente genere y guarde una invitación de visita
-
 app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) => {
     try {
         const { id_usuario, id_condominio } = req.session.usuario;
-        const { observaciones } = req.body || {};
-
+        const { nombre_visitante } = req.body || {};
+        if (typeof nombre_visitante !== 'string' || !nombre_visitante.trim()) {
+            return res.status(400).json({
+                error: 'El nombre del visitante es obligatorio'
+            });
+        }
         const resultadoResidente = await pool.query(
             `SELECT
                 ra.id_residente,
@@ -7076,29 +7079,24 @@ app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) =>
              LIMIT 1`,
             [id_usuario, id_condominio]
         );
-
         if (resultadoResidente.rows.length === 0) {
             return res.status(404).json({
                 error: 'El residente no tiene una propiedad activa asignada'
             });
         }
-
         const { id_residente, id_apartamento } = resultadoResidente.rows[0];
-
-        // Token original: se entrega a la PWA para generar el QR.
+        // Generar token seguro para el código QR
         const tokenOriginal = crypto.randomBytes(32).toString('hex');
-
-        // Hash: únicamente este valor se almacena en Cloud SQL.
+        // Guardar únicamente el hash SHA-256 en PostgreSQL
         const tokenHash = crypto
             .createHash('sha256')
             .update(tokenOriginal)
             .digest('hex');
-
+        // Vigencia de 12 horas desde su generación
         const fechaInicio = new Date();
         const fechaVencimiento = new Date(
             Date.now() + 12 * 60 * 60 * 1000
         );
-
         const resultado = await pool.query(
             `INSERT INTO invitacion_visitante
                 (
@@ -7116,21 +7114,17 @@ app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) =>
                 id_residente,
                 id_apartamento,
                 id_condominio,
-                typeof observaciones === 'string' && observaciones.trim()
-                    ? observaciones.trim()
-                    : 'Visitante autorizado',
+                nombre_visitante.trim(),
                 tokenHash,
                 fechaInicio,
                 fechaVencimiento
             ]
         );
-
         return res.status(201).json({
             mensaje: 'Invitación creada correctamente',
             codigo_qr: tokenOriginal,
             id_invitacion: resultado.rows[0].id_invitacion
         });
-
     } catch (error) {
         console.error('Error al generar invitación:', error);
         return res.status(500).json({
@@ -7138,6 +7132,7 @@ app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) =>
         });
     }
 });
+
 
 
 // Endpoint para que el residente solicite una reserva de amenidad
