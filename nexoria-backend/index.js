@@ -7134,8 +7134,7 @@ app.post('/api/residente/visitas', requiereRol('RESIDENTE'), async (req, res) =>
 });
 
 
-
-// Endpoint para que el residente solicite una reserva de amenidad
+// Endpoint para LEER las reservas del residente
 app.get('/api/residente/reservas', requiereRol('RESIDENTE'), async (req, res) => {
     try {
         const { id_usuario, id_condominio } = req.session.usuario;
@@ -7147,12 +7146,12 @@ app.get('/api/residente/reservas', requiereRol('RESIDENTE'), async (req, res) =>
                 TO_CHAR(r.fecha_inicio, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha_inicio,
                 TO_CHAR(r.fecha_fin, 'YYYY-MM-DD"T"HH24:MI:SS') AS fecha_fin,
                 a.nombre_amenidad
-            FROM reserva r
-            INNER JOIN amenidad a
+             FROM reserva r
+             INNER JOIN amenidad a
                 ON a.id_amenidad = r.id_amenidad
-            WHERE r.id_residente = $1
-              AND a.id_condominio = $2
-            ORDER BY r.fecha_inicio DESC`,
+             WHERE r.id_residente = $1
+               AND a.id_condominio = $2
+             ORDER BY r.fecha_inicio DESC`,
             [id_usuario, id_condominio]
         );
         return res.json(resultado.rows);
@@ -7164,38 +7163,6 @@ app.get('/api/residente/reservas', requiereRol('RESIDENTE'), async (req, res) =>
     }
 });
 
-
-// Endpoint para LEER las reservas del residente
-app.get('/api/residente/reservas', async (req, res) => {
-    try {
-        if (!req.session || !req.session.usuario) {
-            return res.status(401).json({ error: 'No autorizado' });
-        }
-
-        const { id_usuario } = req.session.usuario;
-        
-        let id_residente_db = id_usuario; 
-        try {
-            const resRes = await pool.query(`SELECT id_residente FROM residente WHERE id_usuario = $1 LIMIT 1`, [id_usuario]);
-            if (resRes.rows.length > 0) {
-                id_residente_db = resRes.rows[0].id_residente;
-            }
-        } catch(e) {}
-
-        // Buscamos las reservas activas de este residente
-        const query = `
-            SELECT id_amenidad, estado_reserva 
-            FROM reserva 
-            WHERE id_residente = $1
-        `;
-        const resultado = await pool.query(query, [id_residente_db]);
-
-        return res.status(200).json(resultado.rows);
-    } catch (err) {
-        console.error('Error al leer reservas:', err.message);
-        return res.status(500).json({ error: 'Error interno al leer reservas' });
-    }
-});
 
 // Iniciar servidor
 const PORT = process.env.PORT || 4000;
