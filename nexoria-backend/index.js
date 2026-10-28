@@ -3496,6 +3496,190 @@ app.put('/api/perfil/password', requiereRol('ADMIN'), async (req, res) => {
     }
 });
 
+
+/// ==========================================
+// PERFIL RESIDENTE - CONSULTAR
+// ==========================================
+app.get('/api/residente/perfil', requiereRol('RESIDENTE'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const resultado = await pool.query(
+            `SELECT
+                u.id_usuario,
+                u.id_condominio,
+                u.nombre,
+                u.apellido,
+                u.correo,
+                u.telefono,
+                u.rol_usuario,
+                r.tipo_residente
+             FROM usuario u
+             INNER JOIN residente r ON r.id_usuario = u.id_usuario
+             WHERE u.id_usuario = $1
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'RESIDENTE'`,
+            [id_usuario, id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Perfil de residente no encontrado' });
+        }
+        const propiedades = await pool.query(
+            `SELECT
+                a.id_apartamento,
+                a.numero_identificador,
+                a.torre_bloque,
+                a.tipo_propiedad
+             FROM residente_apartamento ra
+             INNER JOIN apartamento a ON a.id_apartamento = ra.id_apartamento
+             WHERE ra.id_residente = $1
+               AND a.id_condominio = $2
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida >= CURRENT_DATE)
+             ORDER BY a.numero_identificador, a.id_apartamento`,
+            [id_usuario, id_condominio]
+        );
+        return res.json({
+            usuario: resultado.rows[0],
+            propiedades: propiedades.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar perfil del residente:', error);
+        return res.status(500).json({ error: 'Error al consultar el perfil' });
+    }
+});
+// ==========================================
+// PERFIL RESIDENTE - ACTUALIZAR
+// ==========================================
+app.put('/api/residente/perfil', requiereRol('RESIDENTE'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const { nombre, apellido, correo, telefono } = req.body || {};
+        if (
+            typeof nombre !== 'string' ||
+            typeof apellido !== 'string' ||
+            typeof correo !== 'string' ||
+            typeof telefono !== 'string'
+        ) {
+            return res.status(400).json({ error: 'Los datos del perfil no son válidos' });
+        }
+        const nombreLimpio = nombre.trim();
+        const apellidoLimpio = apellido.trim();
+        const correoLimpio = correo.trim().toLowerCase();
+        const telefonoLimpio = telefono.trim();
+        if (!nombreLimpio || !apellidoLimpio || !correoLimpio) {
+            return res.status(400).json({ error: 'Nombre, apellido y correo son obligatorios' });
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+            return res.status(400).json({ error: 'El correo electrónico no es válido' });
+        }
+        if (
+            nombreLimpio.length > 100 ||
+            apellidoLimpio.length > 100 ||
+            correoLimpio.length > 150 ||
+            telefonoLimpio.length > 20
+        ) {
+            return res.status(400).json({ error: 'Uno o más campos superan la longitud permitida' });
+        }
+        const resultado = await pool.query(
+            `UPDATE usuario u
+             SET nombre = $1,
+                 apellido = $2,
+                 correo = $3,
+                 telefono = $4
+             WHERE u.id_usuario = $5
+               AND u.id_condominio = $6
+               AND u.rol_usuario = 'RESIDENTE'
+               AND EXISTS (
+                   SELECT 1 FROM residente r
+                   WHERE r.id_usuario = u.id_usuario
+               )
+             RETURNING
+                 u.id_usuario,
+                 u.id_condominio,
+                 u.nombre,
+                 u.apellido,
+                 u.correo,
+                 u.telefono,
+                 u.rol_usuario`,
+            [nombreLimpio, apellidoLimpio, correoLimpio, telefonoLimpio || null, id_usuario, id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Perfil de residente no encontrado' });
+        }
+        return res.json({
+            mensaje: 'Perfil actualizado correctamente',
+            usuario: resultado.rows[0]
+        });
+    } catch (error) {
+        if (error.code === '23505') {
+            return res.status(409).json({ error: 'El correo electrónico ya está registrado' });
+        }
+        console.error('Error al actualizar perfil del residente:', error);
+        return res.status(500).json({ error: 'Error al actualizar el perfil' });
+    }
+});
+// ==========================================
+// PERFIL RESIDENTE - CAMBIAR CONTRASEÑA
+// ==========================================
+app.put('/api/residente/perfil/password', requiereRol('RESIDENTE'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const { password_actual, password_nueva } = req.body || {};
+        if (
+            typeof password_actual !== 'string' ||
+            typeof password_nueva !== 'string' ||
+            !password_actual ||
+            !password_nueva
+        ) {
+            return res.status(400).json({ error: 'Debes ingresar la contraseña actual y la nueva' });
+        }
+        if (password_nueva.length < 8 || password_nueva.length > 72) {
+            return res.status(400).json({ error: 'La nueva contraseña debe tener entre 8 y 72 caracteres' });
+        }
+        const resultado = await pool.query(
+            `SELECT u.password
+             FROM usuario u
+             INNER JOIN residente r ON r.id_usuario = u.id_usuario
+             WHERE u.id_usuario = $1
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'RESIDENTE'`,
+            [id_usuario, id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Residente no encontrado' });
+        }
+        const passwordGuardada = resultado.rows[0].password;
+        const coincide = await bcrypt.compare(password_actual, passwordGuardada);
+        if (!coincide) {
+            return res.status(400).json({ error: 'La contraseña actual es incorrecta' });
+        }
+        const esLaMisma = await bcrypt.compare(password_nueva, passwordGuardada);
+        if (esLaMisma) {
+            return res.status(400).json({ error: 'La nueva contraseña debe ser diferente de la actual' });
+        }
+        const nuevoHash = await bcrypt.hash(password_nueva, 12);
+        const actualizacion = await pool.query(
+            `UPDATE usuario
+             SET password = $1
+             WHERE id_usuario = $2
+               AND id_condominio = $3
+               AND rol_usuario = 'RESIDENTE'
+               AND password = $4`,
+            [nuevoHash, id_usuario, id_condominio, passwordGuardada]
+        );
+        if (actualizacion.rowCount === 0) {
+            return res.status(409).json({
+                error: 'La contraseña fue modificada. Intenta nuevamente'
+            });
+        }
+        return res.json({ mensaje: 'Contraseña actualizada correctamente' });
+    } catch (error) {
+        console.error('Error al cambiar contraseña del residente:', error);
+        return res.status(500).json({ error: 'Error al actualizar la contraseña' });
+    }
+});
+
+
 // ==========================================
 // NOTIFICACIONES - CONSULTAR
 // ==========================================
@@ -5216,6 +5400,140 @@ app.get('/api/votaciones/:id/resultados', requiereRol('ADMIN'), async (req, res)
         return res.status(500).json({
             error: 'No se pudieron consultar los resultados'
         });
+    }
+});
+
+// ==========================================
+// VOTACIONES - CONSULTAR VOTACIONES PARA RESIDENTE
+// ==========================================
+app.get('/api/residente/votaciones', requiereRol('RESIDENTE'), async (req, res) => {
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const resultado = await pool.query(
+            `SELECT
+                v.id_votacion,
+                v.titulo,
+                v.descripcion,
+                v.id_asamblea,
+                v.fecha_inicio,
+                v.fecha_cierre,
+                v.estado,
+                CASE
+                    WHEN v.estado IN ('CANCELADA', 'FINALIZADA') THEN 'CERRADA'
+                    WHEN NOW() < v.fecha_inicio THEN 'PROGRAMADA'
+                    WHEN NOW() >= v.fecha_cierre THEN 'CERRADA'
+                    ELSE 'ACTIVA'
+                END AS estado_actual,
+                (
+                    SELECT COUNT(*)::integer
+                    FROM opcion_votacion ov
+                    WHERE ov.id_votacion = v.id_votacion
+                ) AS total_opciones,
+                (
+                    SELECT COUNT(*)::integer
+                    FROM voto vo
+                    WHERE vo.id_votacion = v.id_votacion
+                      AND vo.id_apartamento IN (
+                          SELECT ra.id_apartamento
+                          FROM residente_apartamento ra
+                          JOIN apartamento ap ON ap.id_apartamento = ra.id_apartamento
+                          JOIN residente r ON r.id_usuario = ra.id_residente
+                          JOIN usuario u ON u.id_usuario = r.id_usuario
+                          WHERE ra.id_residente = $1
+                            AND ap.id_condominio = $2
+                            AND u.id_condominio = $2
+                            AND u.rol_usuario = 'RESIDENTE'
+                            AND u.estado = 'ACTIVO'
+                            AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+                            AND ra.fecha_ingreso <= CURRENT_DATE
+                            AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                      )
+                ) AS propiedades_que_votaron
+             FROM votacion v
+             WHERE v.id_condominio = $2
+             ORDER BY v.fecha_inicio DESC, v.id_votacion DESC`,
+            [id_usuario, id_condominio]
+        );
+        return res.json(resultado.rows);
+    } catch (error) {
+        console.error('Error al consultar votaciones del residente:', error);
+        return res.status(500).json({ error: 'No se pudieron consultar las votaciones' });
+    }
+});
+// ==========================================
+// VOTACIONES - DETALLE DE VOTACIÓN PARA RESIDENTE
+// ==========================================
+app.get('/api/residente/votaciones/:id', requiereRol('RESIDENTE'), async (req, res) => {
+    if (!idVAValido(req.params.id)) {
+        return res.status(400).json({ error: 'ID de votación inválido' });
+    }
+    try {
+        const { id_usuario, id_condominio } = req.session.usuario;
+        const idVotacion = Number(req.params.id);
+        const resultado = await pool.query(
+            `SELECT
+                v.id_votacion,
+                v.id_asamblea,
+                v.titulo,
+                v.descripcion,
+                v.fecha_inicio,
+                v.fecha_cierre,
+                v.estado,
+                CASE
+                    WHEN v.estado IN ('CANCELADA', 'FINALIZADA') THEN 'CERRADA'
+                    WHEN NOW() < v.fecha_inicio THEN 'PROGRAMADA'
+                    WHEN NOW() >= v.fecha_cierre THEN 'CERRADA'
+                    ELSE 'ACTIVA'
+                END AS estado_actual
+             FROM votacion v
+             WHERE v.id_votacion = $1
+               AND v.id_condominio = $2`,
+            [idVotacion, id_condominio]
+        );
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({ error: 'Votación no encontrada' });
+        }
+        const opciones = await pool.query(
+            `SELECT id_opcion, texto_opcion, orden
+             FROM opcion_votacion
+             WHERE id_votacion = $1
+             ORDER BY orden ASC, id_opcion ASC`,
+            [idVotacion]
+        );
+        const propiedades = await pool.query(
+            `SELECT
+                ap.id_apartamento,
+                ap.numero_identificador,
+                ap.torre_bloque,
+                EXISTS (
+                    SELECT 1
+                    FROM voto vo
+                    WHERE vo.id_votacion = $3
+                      AND vo.id_apartamento = ap.id_apartamento
+                ) AS ya_voto
+             FROM residente_apartamento ra
+             JOIN apartamento ap ON ap.id_apartamento = ra.id_apartamento
+             JOIN residente r ON r.id_usuario = ra.id_residente
+             JOIN usuario u ON u.id_usuario = r.id_usuario
+             WHERE ra.id_residente = $1
+               AND ap.id_condominio = $2
+               AND u.id_condominio = $2
+               AND u.rol_usuario = 'RESIDENTE'
+               AND u.estado = 'ACTIVO'
+               AND r.tipo_residente IN ('PROPIETARIO', 'INQUILINO')
+               AND ra.fecha_ingreso <= CURRENT_DATE
+               AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+             ORDER BY ap.numero_identificador, ap.id_apartamento`,
+            [id_usuario, id_condominio, idVotacion]
+        );
+        return res.json({
+            votacion: resultado.rows[0],
+            opciones: opciones.rows,
+            propiedades: propiedades.rows
+        });
+    } catch (error) {
+        console.error('Error al consultar detalle de votación del residente:', error);
+        return res.status(500).json({ error: 'No se pudo consultar el detalle de la votación' });
     }
 });
 

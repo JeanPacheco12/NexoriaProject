@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { House, QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle } from "lucide-react";
+import { House, QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle, Vote } from "lucide-react";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Usuario = {
   id_usuario: number;
@@ -23,14 +23,16 @@ type RespuestaSesion = {
 const servicios = [
   { titulo: "Visitantes QR", descripcion: "Autorizá el ingreso de tus visitas", icono: QrCode, fondo: "bg-blue-50", color: "text-blue-700", ruta: "/visitas" },
   { titulo: "Reservaciones", descripcion: "Reservá las amenidades disponibles", icono: CalendarDays, fondo: "bg-violet-50", color: "text-violet-700", ruta: "/reservas" },
-  { titulo: "Mis pagos", descripcion: "Consultá tu estado de cuenta", icono: Wallet, fondo: "bg-emerald-50", color: "text-emerald-700", ruta: null },
-  { titulo: "Mi perfil", descripcion: "Consultá tus datos personales", icono: UserRound, fondo: "bg-orange-50", color: "text-orange-700", ruta: null }
+  { titulo: "Mis pagos", descripcion: "Consultá tu estado de cuenta", icono: Wallet, fondo: "bg-emerald-50", color: "text-emerald-700", ruta: "/pagos" },
+  { titulo: "Mi perfil", descripcion: "Consultá y actualizá tus datos personales", icono: UserRound, fondo: "bg-orange-50", color: "text-orange-700", ruta: "/perfil" },
+  { titulo: "Votaciones", descripcion: "Participá en las decisiones de tu comunidad", icono: Vote, fondo: "bg-indigo-50", color: "text-indigo-700", ruta: "/votaciones" }
 ];
 const navegacion = [
   { titulo: "Inicio", icono: House, ruta: "/home" },
   { titulo: "Visitas", icono: QrCode, ruta: "/visitas" },
   { titulo: "Reservas", icono: CalendarDays, ruta: "/reservas" },
-  { titulo: "Perfil", icono: UserRound, ruta: null }
+  { titulo: "Pagos", icono: Wallet, ruta: "/pagos" },
+  { titulo: "Perfil", icono: UserRound, ruta: "/perfil" }
 ];
 export default function HomePage() {
   const router = useRouter();
@@ -165,7 +167,7 @@ export default function HomePage() {
             <h2 id="titulo-servicios" className="text-lg font-bold text-slate-900">Mis servicios</h2>
             <p className="mt-1 text-sm text-slate-500">Gestioná tus servicios residenciales desde aquí.</p>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
             {servicios.map((servicio) => {
               const Icono = servicio.icono;
               const contenido = (
@@ -175,19 +177,15 @@ export default function HomePage() {
                   </div>
                   <h3 className="text-sm font-bold leading-5 text-slate-900 sm:text-base">{servicio.titulo}</h3>
                   <p className="mt-2 flex-1 text-xs leading-5 text-slate-500">{servicio.descripcion}</p>
-                  <div className={`mt-4 flex items-center gap-1 border-t border-slate-100 pt-3 text-xs font-semibold ${servicio.ruta ? "text-blue-700" : "text-slate-400"}`}>
-                    {servicio.ruta ? "Ingresar" : "Próximamente"} <ChevronRight size={14} />
+                  <div className="mt-4 flex items-center gap-1 border-t border-slate-100 pt-3 text-xs font-semibold text-blue-700">
+                    Ingresar <ChevronRight size={14} />
                   </div>
                 </>
               );
-              return servicio.ruta ? (
+              return (
                 <button key={servicio.titulo} type="button" onClick={() => router.push(servicio.ruta)} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:p-5">
                   {contenido}
                 </button>
-              ) : (
-                <article key={servicio.titulo} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-                  {contenido}
-                </article>
               );
             })}
           </div>
@@ -223,24 +221,20 @@ export default function HomePage() {
         </section>
       </div>
       <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.05)] backdrop-blur-md">
-        <div className="mx-auto grid w-full max-w-xl grid-cols-4 px-2 py-2">
+        <div className="mx-auto grid w-full max-w-xl grid-cols-5 px-1 py-2">
           {navegacion.map((item) => {
             const Icono = item.icono;
             const activo = item.ruta === "/home";
-            const contenido = (
-              <>
-                <Icono size={22} strokeWidth={activo ? 2.4 : 1.8} />
+            return activo ? (
+              <div key={item.titulo} aria-current="page" className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl bg-blue-50 px-1 text-[11px] font-semibold text-blue-900 sm:text-xs">
+                <Icono size={21} strokeWidth={2.4} />
                 <span>{item.titulo}</span>
-              </>
-            );
-            return item.ruta && !activo ? (
-              <button key={item.titulo} type="button" onClick={() => router.push(item.ruta)} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-xs font-medium text-slate-500 transition hover:bg-slate-50 hover:text-blue-900">
-                {contenido}
-              </button>
-            ) : (
-              <div key={item.titulo} aria-current={activo ? "page" : undefined} className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-xs font-medium ${activo ? "bg-blue-50 text-blue-900" : "text-slate-400"}`}>
-                {contenido}
               </div>
+            ) : (
+              <button key={item.titulo} type="button" onClick={() => router.push(item.ruta)} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-50 hover:text-blue-900 sm:text-xs">
+                <Icono size={21} strokeWidth={1.8} />
+                <span>{item.titulo}</span>
+              </button>
             );
           })}
         </div>
