@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { QRCodeCanvas } from "qrcode.react";
-import { ArrowLeft, QrCode, UserRound, Clock3, ShieldCheck, Download, Share2, LoaderCircle, AlertCircle, CheckCircle2, Plus, House } from "lucide-react";
+import { ArrowLeft, QrCode, UserRound, Clock3, ShieldCheck, Download, Share2, LoaderCircle, AlertCircle, CheckCircle2, Plus } from "lucide-react";
+import ResidentBottomNav from "@/components/layout/ResidentBottomNav";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Invitacion = {
   id_invitacion: number;
@@ -272,16 +273,7 @@ export default function VisitasPage() {
           <p className="text-xs leading-5 text-slate-600">Por seguridad, el código no se almacena en este dispositivo. Compartilo o descargalo antes de salir de esta pantalla. Si cerrás la página, no podrás recuperar este mismo QR.</p>
         </div>
       </div>
-      <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.05)] backdrop-blur-md">
-        <div className="mx-auto grid max-w-xl grid-cols-2 px-3 py-2">
-          <button onClick={() => router.push("/home")} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-xs text-slate-500">
-            <House size={22} /> Inicio
-          </button>
-          <div aria-current="page" className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl bg-blue-50 text-xs font-bold text-blue-900">
-            <QrCode size={22} /> Visitas
-          </div>
-        </div>
-      </nav>
+      <ResidentBottomNav />
     </main>
   );
 }

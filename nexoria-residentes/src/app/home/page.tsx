@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { House, QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle, Vote } from "lucide-react";
+import { QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle, Vote } from "lucide-react";
+import ResidentBottomNav from "@/components/layout/ResidentBottomNav";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Usuario = {
   id_usuario: number;
@@ -26,13 +27,6 @@ const servicios = [
   { titulo: "Mis pagos", descripcion: "Consultá tu estado de cuenta", icono: Wallet, fondo: "bg-emerald-50", color: "text-emerald-700", ruta: "/pagos" },
   { titulo: "Mi perfil", descripcion: "Consultá y actualizá tus datos personales", icono: UserRound, fondo: "bg-orange-50", color: "text-orange-700", ruta: "/perfil" },
   { titulo: "Votaciones", descripcion: "Participá en las decisiones de tu comunidad", icono: Vote, fondo: "bg-indigo-50", color: "text-indigo-700", ruta: "/votaciones" }
-];
-const navegacion = [
-  { titulo: "Inicio", icono: House, ruta: "/home" },
-  { titulo: "Visitas", icono: QrCode, ruta: "/visitas" },
-  { titulo: "Reservas", icono: CalendarDays, ruta: "/reservas" },
-  { titulo: "Pagos", icono: Wallet, ruta: "/pagos" },
-  { titulo: "Perfil", icono: UserRound, ruta: "/perfil" }
 ];
 export default function HomePage() {
   const router = useRouter();
@@ -220,25 +214,7 @@ export default function HomePage() {
           </div>
         </section>
       </div>
-      <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(15,23,42,0.05)] backdrop-blur-md">
-        <div className="mx-auto grid w-full max-w-xl grid-cols-5 px-1 py-2">
-          {navegacion.map((item) => {
-            const Icono = item.icono;
-            const activo = item.ruta === "/home";
-            return activo ? (
-              <div key={item.titulo} aria-current="page" className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl bg-blue-50 px-1 text-[11px] font-semibold text-blue-900 sm:text-xs">
-                <Icono size={21} strokeWidth={2.4} />
-                <span>{item.titulo}</span>
-              </div>
-            ) : (
-              <button key={item.titulo} type="button" onClick={() => router.push(item.ruta)} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-50 hover:text-blue-900 sm:text-xs">
-                <Icono size={21} strokeWidth={1.8} />
-                <span>{item.titulo}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      <ResidentBottomNav />
     </main>
   );
 }

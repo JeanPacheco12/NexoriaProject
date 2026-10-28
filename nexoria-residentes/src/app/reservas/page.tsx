@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { ArrowLeft, CalendarDays, Clock3, Building2, Users, MapPin, Wallet, CheckCircle2, AlertCircle, LoaderCircle, House, QrCode, UserRound, RefreshCw, X, ChevronRight } from "lucide-react";
+import { ArrowLeft, CalendarDays, Clock3, Building2, Users, MapPin, Wallet, CheckCircle2, AlertCircle, LoaderCircle, RefreshCw, X, ChevronRight } from "lucide-react";
+import ResidentBottomNav from "@/components/layout/ResidentBottomNav";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Amenidad = {
   id_amenidad: number;
@@ -355,13 +356,7 @@ export default function ReservasPage() {
           </div>
         </div>
       )}
-      <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto grid max-w-xl grid-cols-3 px-3 py-2">
-          <button onClick={() => router.push("/home")} className="flex min-h-14 flex-col items-center justify-center gap-1 text-xs text-slate-500"><House size={22} /> Inicio</button>
-          <button onClick={() => router.push("/visitas")} className="flex min-h-14 flex-col items-center justify-center gap-1 text-xs text-slate-500"><QrCode size={22} /> Visitas</button>
-          <div aria-current="page" className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl bg-blue-50 text-xs font-semibold text-blue-900"><CalendarDays size={22} /> Reservas</div>
-        </div>
-      </nav>
+      <ResidentBottomNav />
     </main>
   );
 }

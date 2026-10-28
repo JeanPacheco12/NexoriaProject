@@ -1,9 +1,9 @@
-
 "use client";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { ArrowLeft, UserRound, Building2, Mail, Phone, LockKeyhole, Save, Eye, EyeOff, ShieldCheck, CheckCircle2, AlertCircle, LoaderCircle, RefreshCw, House, QrCode, CalendarDays } from "lucide-react";
+import { ArrowLeft, UserRound, Building2, Mail, Phone, LockKeyhole, Save, Eye, EyeOff, ShieldCheck, CheckCircle2, AlertCircle, LoaderCircle, RefreshCw } from "lucide-react";
+import ResidentBottomNav from "@/components/layout/ResidentBottomNav";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Usuario = {
   id_usuario: number;
@@ -437,14 +437,7 @@ export default function PerfilPage() {
           </button>
         )}
       </div>
-      <nav aria-label="Navegación principal" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto grid max-w-xl grid-cols-4 px-2 py-2">
-          <button type="button" onClick={() => router.push("/home")} className="flex min-h-14 flex-col items-center justify-center gap-1 text-xs text-slate-500"><House size={22} /> Inicio</button>
-          <button type="button" onClick={() => router.push("/visitas")} className="flex min-h-14 flex-col items-center justify-center gap-1 text-xs text-slate-500"><QrCode size={22} /> Visitas</button>
-          <button type="button" onClick={() => router.push("/reservas")} className="flex min-h-14 flex-col items-center justify-center gap-1 text-xs text-slate-500"><CalendarDays size={22} /> Reservas</button>
-          <div aria-current="page" className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl bg-blue-50 text-xs font-semibold text-blue-900"><UserRound size={22} /> Perfil</div>
-        </div>
-      </nav>
+      <ResidentBottomNav />
     </main>
   );
 }
