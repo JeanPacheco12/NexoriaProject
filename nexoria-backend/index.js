@@ -4006,6 +4006,75 @@ app.patch('/api/paqueteria/:id/entregar', requiereRol('ADMIN', 'GARITA'), async 
 });
 
 
+ // ==========================================
+ // PAQUETERÍA - CONSULTAR PAQUETES DEL RESIDENTE
+ // ==========================================
+ app.get('/api/residente/paqueteria', requiereRol('RESIDENTE'), async (req, res) => {
+     try {
+         const { id_usuario, id_condominio } = req.session.usuario;
+         const resultado = await pool.query(
+             `SELECT
+                 p.id_paquete,
+                 p.id_apartamento,
+                 p.id_residente,
+                 p.nombre_destinatario,
+                 p.empresa_transporte,
+                 p.numero_guia,
+                 p.recibido_por,
+                 p.observaciones,
+                 p.tipo,
+                 p.estado,
+                 p.fecha_recepcion,
+                 p.fecha_entrega,
+                 p.entregado_a,
+                 p.entregado_por,
+                 a.numero_identificador AS propiedad,
+                 a.torre_bloque
+              FROM paquete p
+              INNER JOIN apartamento a
+                  ON a.id_apartamento = p.id_apartamento
+              WHERE p.id_condominio = $1
+                AND a.id_condominio = $1
+                AND (
+                    (
+                        p.id_residente = $2
+                        AND EXISTS (
+                            SELECT 1
+                            FROM residente_apartamento ra
+                            WHERE ra.id_residente = $2
+                              AND ra.id_apartamento = p.id_apartamento
+                              AND ra.fecha_ingreso <= CURRENT_DATE
+                              AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                        )
+                    )
+                    OR (
+                        p.id_residente IS NULL
+                        AND EXISTS (
+                            SELECT 1
+                            FROM residente_apartamento ra
+                            WHERE ra.id_residente = $2
+                              AND ra.id_apartamento = p.id_apartamento
+                              AND ra.fecha_ingreso <= CURRENT_DATE
+                              AND (ra.fecha_salida IS NULL OR ra.fecha_salida > CURRENT_DATE)
+                        )
+                    )
+                )
+              ORDER BY
+                  CASE WHEN p.estado = 'PENDIENTE' THEN 0 ELSE 1 END,
+                  p.fecha_recepcion DESC,
+                  p.id_paquete DESC`,
+             [id_condominio, id_usuario]
+         );
+         return res.json(resultado.rows);
+     } catch (error) {
+         console.error('Error al consultar paquetería del residente:', error);
+         return res.status(500).json({
+             error: 'No se pudo consultar la paquetería'
+         });
+     }
+ });
+
+
 // ==========================================
 // INCIDENCIAS - VALIDACIONES Y FUNCIONES AUXILIARES
 // ==========================================
