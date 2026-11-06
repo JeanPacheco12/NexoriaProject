@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle, Vote } from "lucide-react";
+import { QrCode, CalendarDays, Wallet, UserRound, Building2, Mail, Phone, LogOut, ChevronRight, ShieldCheck, RefreshCw, LoaderCircle, Vote, Package } from "lucide-react";
 import ResidentBottomNav from "@/components/layout/ResidentBottomNav";
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
 type Usuario = {
@@ -26,7 +26,8 @@ const servicios = [
   { titulo: "Reservaciones", descripcion: "Reservá las amenidades disponibles", icono: CalendarDays, fondo: "bg-violet-50", color: "text-violet-700", ruta: "/reservas" },
   { titulo: "Mis pagos", descripcion: "Consultá tu estado de cuenta", icono: Wallet, fondo: "bg-emerald-50", color: "text-emerald-700", ruta: "/pagos" },
   { titulo: "Mi perfil", descripcion: "Consultá y actualizá tus datos personales", icono: UserRound, fondo: "bg-orange-50", color: "text-orange-700", ruta: "/perfil" },
-  { titulo: "Votaciones", descripcion: "Participá en las decisiones de tu comunidad", icono: Vote, fondo: "bg-indigo-50", color: "text-indigo-700", ruta: "/votaciones" }
+  { titulo: "Votaciones", descripcion: "Participá en las decisiones de tu comunidad", icono: Vote, fondo: "bg-indigo-50", color: "text-indigo-700", ruta: "/votaciones" },
+  { titulo: "Paquetería", descripcion: "Consultá tus paquetes y entregas", icono: Package, fondo: "bg-amber-50", color: "text-amber-700", ruta: "/paqueteria" }
 ];
 export default function HomePage() {
   const router = useRouter();
