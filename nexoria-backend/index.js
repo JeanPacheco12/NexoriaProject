@@ -3823,7 +3823,7 @@ async function validarDestinoPaquete(idCondominio, idApartamento, idResidente) {
 // ==========================================
 // PAQUETERÍA - LISTAR PAQUETES
 // ==========================================
-app.get('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.get('/api/paqueteria', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     try {
         const resultado = await pool.query(
             `${seleccionarPaquete} ORDER BY p.fecha_recepcion DESC, p.id_paquete DESC`,
@@ -3837,7 +3837,7 @@ app.get('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
 });
 
 // Destinatarios de paquetería: propietarios e inquilinos activos
-app.get('/api/paqueteria/destinatarios', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.get('/api/paqueteria/destinatarios', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     try {
         const resultado = await pool.query(
             `SELECT DISTINCT
@@ -3869,7 +3869,7 @@ app.get('/api/paqueteria/destinatarios', requiereRol('ADMIN', 'GARITA'), async (
 // ==========================================
 // PAQUETERÍA - DETALLE DE PAQUETE
 // ==========================================
-app.get('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.get('/api/paqueteria/:id', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     const id = Number(req.params.id);
     if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
     try {
@@ -3888,7 +3888,7 @@ app.get('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) 
 // PAQUETERÍA - REGISTRAR PAQUETE
 // ==========================================
 
-app.post('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.post('/api/paqueteria', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     const { id_apartamento, id_residente, nombre_destinatario, empresa_transporte, numero_guia, recibido_por, observaciones, tipo, fecha_recepcion } = req.body || {};
     if (!paqueteIdValido(id_apartamento)) return res.status(400).json({ error: 'Selecciona una propiedad válida' });
     const residente = id_residente === undefined || id_residente === null || id_residente === '' ? null : Number(id_residente);
@@ -3928,7 +3928,7 @@ app.post('/api/paqueteria', requiereRol('ADMIN', 'GARITA'), async (req, res) => 
 // PAQUETERÍA - EDITAR PAQUETE PENDIENTE
 // ==========================================
 
-app.put('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.put('/api/paqueteria/:id', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
     const { id_apartamento, id_residente, nombre_destinatario, empresa_transporte, numero_guia, recibido_por, observaciones, tipo, fecha_recepcion } = req.body || {};
     if (!paqueteIdValido(id_apartamento)) return res.status(400).json({ error: 'Selecciona una propiedad válida' });
@@ -3981,7 +3981,7 @@ app.put('/api/paqueteria/:id', requiereRol('ADMIN', 'GARITA'), async (req, res) 
 // ==========================================
 // PAQUETERÍA - CONFIRMAR ENTREGA
 // ==========================================
-app.patch('/api/paqueteria/:id/entregar', requiereRol('ADMIN', 'GARITA'), async (req, res) => {
+app.patch('/api/paqueteria/:id/entregar', requiereRol('ADMIN', 'GUARDIA'), async (req, res) => {
     if (!paqueteIdValido(req.params.id)) return res.status(400).json({ error: 'ID de paquete inválido' });
     const { entregado_a, entregado_por, fecha_entrega } = req.body || {};
     if (!textoPaqueteValido(entregado_a, 150) || !textoPaqueteValido(entregado_por, 150)) {
